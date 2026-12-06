@@ -1,3 +1,4 @@
+import { getSession, setSession } from './session.ts';
 import { type Api, ApiError } from './types.ts';
 
 /** 실제 백엔드(NestJS)를 부르는 클라이언트 */
@@ -5,14 +6,25 @@ export function createHttpApi(baseUrl: string): Api {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(`${baseUrl}${path}`, init);
+      const token = getSession()?.token;
+      res = await fetch(`${baseUrl}${path}`, {
+        ...init,
+        headers: {
+          ...init?.headers,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
     } catch {
       throw new ApiError(
         0,
         '서버에 연결할 수 없습니다. 백엔드가 켜져 있는지 확인해 주세요.',
       );
     }
-    const body = await res.json().catch(() => null);
+    const body = res.status === 204 ? null : await res.json().catch(() => null);
+    if (res.status === 401 && !path.startsWith('/auth/')) {
+      // 토큰이 만료됐거나 로그아웃된 경우: 로그인 화면으로 돌아간다.
+      setSession(null);
+    }
     if (!res.ok) {
       // Nest 에러 응답: { statusCode, message, error } — message가 배열일 수도 있다.
       const message = Array.isArray(body?.message)
@@ -35,6 +47,11 @@ export function createHttpApi(baseUrl: string): Api {
     documentId ? `?documentId=${documentId}` : '';
 
   return {
+    signup: (nickname, password) =>
+      request('/auth/signup', json({ nickname, password })),
+    login: (nickname, password) =>
+      request('/auth/login', json({ nickname, password })),
+    logout: () => request('/auth/logout', { method: 'POST' }),
     listDocuments: () => request('/documents'),
     getDocument: (id) => request(`/documents/${id}`),
     uploadDocument: (file) => {

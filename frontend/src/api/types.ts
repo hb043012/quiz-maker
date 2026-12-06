@@ -67,7 +67,20 @@ export interface WeakConcept {
   wrongRate: number;
 }
 
+export interface AuthUser {
+  id: number;
+  nickname: string;
+}
+
+export interface AuthResult {
+  token: string;
+  user: AuthUser;
+}
+
 export interface Api {
+  signup(nickname: string, password: string): Promise<AuthResult>;
+  login(nickname: string, password: string): Promise<AuthResult>;
+  logout(): Promise<void>;
   listDocuments(): Promise<QuizDocument[]>;
   getDocument(id: number): Promise<QuizDocument>;
   uploadDocument(file: File): Promise<QuizDocument>;

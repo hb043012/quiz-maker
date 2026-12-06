@@ -240,7 +240,16 @@ export function createDemoApi(): Api {
     };
   };
 
+  const demoUser = { token: 'demo', user: { id: 1, nickname: '데모 사용자' } };
+
   return {
+    async signup() {
+      return demoUser;
+    },
+    async login() {
+      return demoUser;
+    },
+    async logout() {},
     async listDocuments() {
       await wait(150);
       return docs.map((d) => ({ ...d }));

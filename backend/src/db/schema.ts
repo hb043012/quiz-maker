@@ -21,10 +21,29 @@ const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   nickname: text('nickname').notNull().unique(),
+  /** scrypt 해시 (salt 포함). 원래 비밀번호는 저장하지 않는다. */
+  passwordHash: text('password_hash').notNull().default(''),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
 });
+
+// 로그인 세션. 토큰 원문은 사용자에게만 주고, DB에는 SHA-256 해시만 저장한다
+// (DB가 유출돼도 해시로는 로그인할 수 없다).
+export const sessions = pgTable(
+  'sessions',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index('sessions_user_idx').on(t.userId)],
+);
 
 // 업로드한 PDF는 AI 처리에 시간이 걸리므로 상태를 둔다.
 export const documentStatus = pgEnum('document_status', [

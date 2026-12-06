@@ -574,3 +574,79 @@ button {
     order: 3;
   }
 }
+
+/* 로그인 */
+.auth {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+  gap: 40px;
+  align-items: center;
+  padding-top: 24px;
+}
+.auth-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.logo-mark-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 24px;
+}
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.field input {
+  font: inherit;
+  font-weight: 400;
+  font-size: 16px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.field input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+.link-button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 4px;
+}
+.nav-user {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  padding: 8px 10px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.nav-user:hover {
+  background: var(--bg);
+  color: var(--ink);
+}
+@media (max-width: 700px) {
+  .auth {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .nav-nick {
+    display: none;
+  }
+}

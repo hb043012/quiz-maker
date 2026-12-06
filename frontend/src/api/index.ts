@@ -6,6 +6,11 @@ export const isDemo = import.meta.env.VITE_DEMO === 'true';
 
 export const api = isDemo
   ? createDemoApi()
-  : createHttpApi(import.meta.env.VITE_API_URL ?? 'http://localhost:3000');
+  : createHttpApi(
+      // 배포 환경에서는 백엔드가 이 화면을 같은 주소에서 제공하므로 빈 문자열(같은 출처)
+      import.meta.env.VITE_API_URL ??
+        (import.meta.env.DEV ? 'http://localhost:3000' : ''),
+    );
 
+export * from './session.ts';
 export * from './types.ts';

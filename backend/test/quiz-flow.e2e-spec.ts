@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import type { QuestionToSolve, SolvedAnswers } from '../src/ai/answer-check.js';
 import type { PageChunk } from '../src/ai/chunk-pages.js';
@@ -108,9 +109,16 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   let app: INestApplication;
   let generator: FakeQuizGenerator;
   let http: ReturnType<typeof request>;
+  let token: string;
+  /** 로그인한 사용자로 요청 */
+  const api = {
+    get: (url: string) => http.get(url).set('Authorization', `Bearer ${token}`),
+    post: (url: string) =>
+      http.post(url).set('Authorization', `Bearer ${token}`),
+  };
 
   const upload = (name = 'tcp-lecture.pdf') =>
-    http
+    api
       .post('/documents')
       .attach('file', pdf, { filename: name, contentType: 'application/pdf' });
 
@@ -135,8 +143,56 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   let documentId: number;
   let questionIds: number[];
 
-  it('PDF가 아닌 파일은 400', async () => {
+  it('로그인하지 않으면 401', async () => {
+    await http.get('/documents').expect(401);
     await http
+      .get('/documents')
+      .set('Authorization', 'Bearer wrong-token')
+      .expect(401);
+  });
+
+  it('회원가입하면 토큰을 받고, 같은 닉네임은 409', async () => {
+    const res = await http
+      .post('/auth/signup')
+      .send({ nickname: '형범', password: 'password123' })
+      .expect(201);
+    expect(res.body).toMatchObject({ user: { nickname: '형범' } });
+    expect(res.body.token).toEqual(expect.any(String));
+    token = res.body.token;
+
+    await http
+      .post('/auth/signup')
+      .send({ nickname: '형범', password: 'password123' })
+      .expect(409);
+    await http
+      .post('/auth/signup')
+      .send({ nickname: 'a', password: 'short' })
+      .expect(400);
+  });
+
+  it('로그인은 200, 비밀번호가 틀리거나 없는 닉네임은 같은 401', async () => {
+    const ok = await http
+      .post('/auth/login')
+      .send({ nickname: '형범', password: 'password123' })
+      .expect(200);
+    expect(ok.body.user.nickname).toBe('형범');
+
+    const wrong = await http
+      .post('/auth/login')
+      .send({ nickname: '형범', password: 'wrong-pass' })
+      .expect(401);
+    const missing = await http
+      .post('/auth/login')
+      .send({ nickname: '없는사람', password: 'wrong-pass' })
+      .expect(401);
+    expect(wrong.body.message).toBe(missing.body.message);
+
+    const me = await api.get('/auth/me').expect(200);
+    expect(me.body.nickname).toBe('형범');
+  });
+
+  it('PDF가 아닌 파일은 400', async () => {
+    await api
       .post('/documents')
       .attach('file', Buffer.from('hello'), {
         filename: 'note.txt',
@@ -166,7 +222,7 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
     ]);
     expect(generator.solveCalls[0][0]).not.toHaveProperty('answerIndex');
 
-    const doc = await http.get(`/documents/${documentId}`).expect(200);
+    const doc = await api.get(`/documents/${documentId}`).expect(200);
     expect(doc.body).toMatchObject({
       status: 'ready',
       droppedQuestionCount: 2,
@@ -174,7 +230,7 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   });
 
   it('개념 카드에는 요약과 실제로 있는 페이지 번호만 나온다', async () => {
-    const res = await http.get(`/documents/${documentId}/concepts`).expect(200);
+    const res = await api.get(`/documents/${documentId}/concepts`).expect(200);
     expect(res.body).toEqual([
       expect.objectContaining({
         name: '3-way handshake',
@@ -190,9 +246,7 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   });
 
   it('문제 목록에는 정답과 해설이 없다', async () => {
-    const res = await http
-      .get(`/documents/${documentId}/questions`)
-      .expect(200);
+    const res = await api.get(`/documents/${documentId}/questions`).expect(200);
     expect(res.body).toHaveLength(2); // 보기 3개짜리 문제는 버려졌다
     for (const q of res.body) {
       expect(q).not.toHaveProperty('answerIndex');
@@ -203,18 +257,18 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   });
 
   it('보기 번호가 범위를 벗어나면 400', async () => {
-    await http
+    await api
       .post(`/questions/${questionIds[0]}/attempts`)
       .send({ selectedIndex: 4 })
       .expect(400);
-    await http
+    await api
       .post(`/questions/${questionIds[0]}/attempts`)
       .send({})
       .expect(400);
   });
 
   it('틀리면 정답·해설과 복습할 개념 카드를 함께 받는다', async () => {
-    const res = await http
+    const res = await api
       .post(`/questions/${questionIds[0]}/attempts`)
       .send({ selectedIndex: 2 })
       .expect(201);
@@ -224,14 +278,14 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
       concept: { name: '3-way handshake', pageNumbers: [1] },
     });
 
-    await http
+    await api
       .post(`/questions/${questionIds[1]}/attempts`)
       .send({ selectedIndex: 0 })
       .expect(201);
   });
 
   it('오답 노트와 취약 개념에 틀린 문제가 나온다', async () => {
-    const notes = await http.get('/me/wrong-notes').expect(200);
+    const notes = await api.get('/me/wrong-notes').expect(200);
     expect(notes.body).toHaveLength(1);
     expect(notes.body[0]).toMatchObject({
       questionId: questionIds[0],
@@ -239,7 +293,7 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
       wrongCount: 1,
     });
 
-    const weak = await http
+    const weak = await api
       .get(`/me/weak-concepts?documentId=${documentId}`)
       .expect(200);
     expect(weak.body).toEqual([
@@ -253,14 +307,14 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
   });
 
   it('다시 풀어서 맞히면 오답 노트에서 빠지고, 틀린 비율은 줄어든다', async () => {
-    const res = await http
+    const res = await api
       .post(`/questions/${questionIds[0]}/attempts`)
       .send({ selectedIndex: 0 })
       .expect(201);
     expect(res.body.isCorrect).toBe(true);
 
-    expect((await http.get('/me/wrong-notes').expect(200)).body).toEqual([]);
-    const weak = await http.get('/me/weak-concepts').expect(200);
+    expect((await api.get('/me/wrong-notes').expect(200)).body).toEqual([]);
+    const weak = await api.get('/me/weak-concepts').expect(200);
     expect(weak.body[0]).toMatchObject({
       attemptCount: 2,
       wrongCount: 1,
@@ -274,14 +328,14 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
     await waitForProcessing();
     generator.fail = false;
 
-    const doc = await http.get(`/documents/${res.body.id}`).expect(200);
+    const doc = await api.get(`/documents/${res.body.id}`).expect(200);
     expect(doc.body.status).toBe('failed');
     expect(doc.body.errorMessage).toBeTruthy();
   });
 
   it('그림 페이지는 PNG로 저장되어 AI 요청에 이미지로 함께 간다', async () => {
     generator.calls = [];
-    const res = await http
+    const res = await api
       .post('/documents')
       .attach('file', imagePdf, {
         filename: 'image-pages.pdf',
@@ -296,19 +350,54 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
     expect(Buffer.from(chunk.images[0].png).subarray(1, 4).toString()).toBe(
       'PNG',
     );
-    expect((await http.get(`/documents/${res.body.id}`)).body.status).toBe(
+    expect((await api.get(`/documents/${res.body.id}`)).body.status).toBe(
       'ready',
     );
+  });
+
+  it('다른 사용자의 자료·문제·오답 노트는 보이지 않는다', async () => {
+    const other = await http
+      .post('/auth/signup')
+      .send({ nickname: '친구', password: 'password123' })
+      .expect(201);
+    const as = (url: string) =>
+      http.get(url).set('Authorization', `Bearer ${other.body.token}`);
+
+    expect((await as('/documents').expect(200)).body).toEqual([]);
+    await as(`/documents/${documentId}`).expect(404);
+    await as(`/documents/${documentId}/questions`).expect(404);
+    expect((await as('/me/wrong-notes').expect(200)).body).toEqual([]);
+    await api
+      .post(`/questions/${questionIds[0]}/attempts`)
+      .set('Authorization', `Bearer ${other.body.token}`)
+      .send({ selectedIndex: 0 })
+      .expect(404);
   });
 
   it('하루 업로드 한도를 넘으면 429', async () => {
     await upload().expect(429);
   });
 
-  it('없는 자료는 404, 잘못된 id는 400', async () => {
-    await http.get('/documents/999999').expect(404);
-    await http.get('/documents/abc').expect(400);
+  it('로그아웃하면 그 토큰은 더 이상 쓸 수 없다', async () => {
+    const res = await http
+      .post('/auth/login')
+      .send({ nickname: '형범', password: 'password123' })
+      .expect(200);
+    const temp = res.body.token;
     await http
+      .post('/auth/logout')
+      .set('Authorization', `Bearer ${temp}`)
+      .expect(204);
+    await http
+      .get('/documents')
+      .set('Authorization', `Bearer ${temp}`)
+      .expect(401);
+  });
+
+  it('없는 자료는 404, 잘못된 id는 400', async () => {
+    await api.get('/documents/999999').expect(404);
+    await api.get('/documents/abc').expect(400);
+    await api
       .post('/questions/999999/attempts')
       .send({ selectedIndex: 0 })
       .expect(404);
@@ -349,10 +438,12 @@ describe('서버 재시작', () => {
     const second = await build();
     await second.init(); // onApplicationBootstrap에서 다시 처리 시작
     await second.get(DocumentsService).whenIdle();
-    const res = await request(second.getHttpServer())
-      .get(`/documents/${stuck.id}`)
-      .expect(200);
-    expect(res.body.status).toBe('ready');
+    const [after] = await second
+      .get<Database>(DB)
+      .select({ status: documents.status })
+      .from(documents)
+      .where(eq(documents.id, stuck.id));
+    expect(after.status).toBe('ready');
     await second.close();
   });
 });

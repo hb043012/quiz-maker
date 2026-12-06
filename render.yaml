@@ -1,0 +1,20 @@
+# Render Blueprint: GitHub 저장소를 연결하면 이 설정대로 서비스가 만들어진다.
+services:
+  - type: web
+    name: quiz-maker
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL # Neon 등 PostgreSQL 연결 주소
+        sync: false
+      - key: ANTHROPIC_API_KEY # 없으면 QUIZ_GENERATOR=sample로 두고 예시 문제로 운영
+        sync: false
+      - key: QUIZ_GENERATOR
+        value: claude
+      - key: ANTHROPIC_MODEL
+        value: claude-haiku-5-5
+      - key: QUIZ_VERIFY
+        value: 'true'
+      - key: DAILY_UPLOAD_LIMIT
+        value: '5'

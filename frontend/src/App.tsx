@@ -1,10 +1,26 @@
+import { useSyncExternalStore } from 'react';
 import { HashRouter, Link, NavLink, Route, Routes } from 'react-router';
-import { isDemo } from './api/index.ts';
+import {
+  api,
+  getSession,
+  isDemo,
+  setSession,
+  subscribeSession,
+} from './api/index.ts';
 import { DocumentPage } from './pages/DocumentPage.tsx';
 import { DocumentsPage } from './pages/DocumentsPage.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 import { NotesPage } from './pages/NotesPage.tsx';
 
 export default function App() {
+  const session = useSyncExternalStore(subscribeSession, getSession);
+  const user = isDemo ? { nickname: '데모 사용자' } : session?.user;
+
+  async function logout() {
+    await api.logout().catch(() => undefined);
+    setSession(null);
+  }
+
   return (
     <HashRouter>
       {isDemo && (
@@ -21,21 +37,36 @@ export default function App() {
             </span>
             Quiz Maker
           </Link>
-          <nav className="nav">
-            <NavLink to="/" end>
-              내 강의자료
-            </NavLink>
-            <NavLink to="/notes">오답 노트</NavLink>
-          </nav>
+          {user && (
+            <nav className="nav">
+              <NavLink to="/" end>
+                내 강의자료
+              </NavLink>
+              <NavLink to="/notes">오답 노트</NavLink>
+              {!isDemo && (
+                <button
+                  className="nav-user"
+                  onClick={() => void logout()}
+                  title="로그아웃"
+                >
+                  <span className="nav-nick">{user.nickname} · </span>로그아웃
+                </button>
+              )}
+            </nav>
+          )}
         </div>
       </header>
       <main className="container main">
-        <Routes>
-          <Route path="/" element={<DocumentsPage />} />
-          <Route path="/documents/:id" element={<DocumentPage />} />
-          <Route path="/notes" element={<NotesPage />} />
-          <Route path="*" element={<p>페이지를 찾을 수 없어요.</p>} />
-        </Routes>
+        {user ? (
+          <Routes>
+            <Route path="/" element={<DocumentsPage />} />
+            <Route path="/documents/:id" element={<DocumentPage />} />
+            <Route path="/notes" element={<NotesPage />} />
+            <Route path="*" element={<p>페이지를 찾을 수 없어요.</p>} />
+          </Routes>
+        ) : (
+          <LoginPage />
+        )}
       </main>
     </HashRouter>
   );

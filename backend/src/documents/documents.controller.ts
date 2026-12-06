@@ -9,7 +9,8 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { UsersService } from '../users/users.service.js';
+import { CurrentUser } from '../auth/auth.guard.js';
+import type { AuthUser } from '../auth/auth.service.js';
 import {
   DocumentsService,
   MAX_FILE_BYTES,
@@ -20,10 +21,7 @@ const idSchema = z.coerce.number().int().positive();
 
 @Controller('documents')
 export class DocumentsController {
-  constructor(
-    private readonly documents: DocumentsService,
-    private readonly users: UsersService,
-  ) {}
+  constructor(private readonly documents: DocumentsService) {}
 
   /** PDF 업로드 → 202로 바로 응답하고, 문제 생성은 뒤에서 진행 (status: processing) */
   @Post()
@@ -31,23 +29,32 @@ export class DocumentsController {
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES + 1 } }),
   )
-  async upload(@UploadedFile() file: UploadedPdf | undefined) {
-    return this.documents.upload(await this.users.getDemoUserId(), file);
+  upload(
+    @CurrentUser() user: AuthUser,
+    @UploadedFile() file: UploadedPdf | undefined,
+  ) {
+    return this.documents.upload(user.id, file);
   }
 
   @Get()
-  async list() {
-    return this.documents.list(await this.users.getDemoUserId());
+  list(@CurrentUser() user: AuthUser) {
+    return this.documents.list(user.id);
   }
 
   @Get(':id')
-  async get(@Param('id', { schema: idSchema }) id: number) {
-    return this.documents.get(await this.users.getDemoUserId(), id);
+  get(
+    @CurrentUser() user: AuthUser,
+    @Param('id', { schema: idSchema }) id: number,
+  ) {
+    return this.documents.get(user.id, id);
   }
 
   /** 개념별 요약 카드 */
   @Get(':id/concepts')
-  async concepts(@Param('id', { schema: idSchema }) id: number) {
-    return this.documents.conceptCards(await this.users.getDemoUserId(), id);
+  concepts(
+    @CurrentUser() user: AuthUser,
+    @Param('id', { schema: idSchema }) id: number,
+  ) {
+    return this.documents.conceptCards(user.id, id);
   }
 }

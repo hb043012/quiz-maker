@@ -37,7 +37,11 @@ export function DocumentPage() {
         <p className="muted">
           {d.pageCount}쪽
           {d.status === 'ready' && d.droppedQuestionCount > 0 && (
-            <> · 정답이 확실하지 않은 {d.droppedQuestionCount}문제는 검증에서 제외했어요</>
+            <>
+              {' '}
+              · 정답이 확실하지 않은 {d.droppedQuestionCount}문제는 검증에서
+              제외했어요
+            </>
           )}
         </p>
       </div>
