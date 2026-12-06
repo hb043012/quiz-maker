@@ -1,0 +1,94 @@
+# Quiz Maker — 나만의 시험 문제 생성 플랫폼
+
+강의자료 PDF를 올리면 AI(Claude)가 핵심 개념을 뽑아 **개념별 요약 카드**와 **객관식 문제**를 만들고,
+푼 기록을 바탕으로 **오답 노트**와 **취약 개념**을 보여주는 서비스입니다.
+
+> ChatGPT에 PDF를 넣고 요약해 달라고 하면 한 번 쓰고 끝나지만,
+> 이 서비스는 **내가 계속 틀리는 개념**을 쌓아 두고, 그 개념의 요약과 원본 페이지로 바로 이어 줍니다.
+
+## 주요 기능
+
+| 기능 | 설명 |
+| --- | --- |
+| PDF 업로드 | 페이지별 텍스트 추출 (글꼴을 내장하지 않은 한글 PDF도 지원) |
+| 개념 카드 | 개념 이름 · 2~4문장 요약 · 원본 페이지 번호 |
+| 객관식 문제 | 개념마다 4지선다 문제, AI 결과를 그대로 쓰지 않고 검증 후 저장 |
+| 채점 | 틀리면 정답·해설과 함께 복습할 개념 카드를 바로 보여 줌 |
+| 오답 노트 | 문제별 **가장 최근 풀이가 오답**인 문제만 (다시 맞히면 빠짐) |
+| 취약 개념 | 개념별 틀린 비율이 높은 순 |
+
+## 처리 흐름
+
+```
+PDF 업로드 ──▶ 페이지별 텍스트 추출 ──▶ DB 저장 (status: processing) ──▶ 202 응답
+                                          │
+                                          ▼ (백그라운드)
+                     12,000자 단위로 페이지 묶기 ([p.N] 표시 포함)
+                                          │
+                                          ▼
+                     Claude 호출 (구조화 출력, zod 스키마)
+                                          │
+                                          ▼
+                     내용 검증: 보기 4개 · 중복 보기 · 정답 번호 범위 · 실제 페이지 번호
+                                          │
+                                          ▼
+                     같은 개념 합치기 → 트랜잭션으로 저장 → status: ready
+```
+
+## 기술 스택
+
+- **Backend**: NestJS 12, TypeScript, Drizzle ORM, PostgreSQL
+- **AI**: Anthropic Claude API (`@anthropic-ai/sdk`, structured outputs)
+- **PDF**: unpdf (pdf.js) + CMap
+- **Test**: Vitest, Supertest (e2e는 실제 PostgreSQL + 가짜 AI 생성기)
+
+### 기술을 고른 이유
+
+- **AI 결과 검증을 코드로 분리**: 구조화 출력은 JSON의 *모양*만 보장합니다. 보기가 4개인지, 정답 번호가 맞는지,
+  AI가 지어낸 페이지 번호는 없는지는 `src/ai/generated-quiz.ts`에서 직접 검사하고, 잘못된 문제만 골라 버립니다.
+- **AI 처리는 백그라운드**: 수십 쪽 PDF는 AI 응답에 수십 초가 걸려서, 업로드는 202로 바로 응답하고
+  클라이언트는 `status`가 `ready`가 될 때까지 확인합니다.
+- **비용 제한**: 기본 모델은 저렴한 `claude-haiku-5-5`, 사용자당 하루 업로드 수 제한(`DAILY_UPLOAD_LIMIT`).
+- **Drizzle ORM**: 오답 노트(`DISTINCT ON`)·취약 개념(`FILTER` 집계)처럼 SQL이 중요한 부분을 직접 작성하기 쉬워서 선택했습니다.
+
+## API
+
+| Method | Path | 설명 |
+| --- | --- | --- |
+| POST | `/documents` | PDF 업로드 (`multipart/form-data`, 필드 이름 `file`) → 202 |
+| GET | `/documents` | 내 자료 목록 |
+| GET | `/documents/:id` | 자료 상태 (`processing` / `ready` / `failed`) |
+| GET | `/documents/:id/concepts` | 개념 요약 카드 |
+| GET | `/documents/:id/questions` | 문제 목록 (정답·해설 제외) |
+| POST | `/questions/:id/attempts` | 답 제출 `{ "selectedIndex": 0~3 }` → 채점 결과 + 개념 카드 |
+| GET | `/me/wrong-notes?documentId=` | 오답 노트 |
+| GET | `/me/weak-concepts?documentId=` | 취약 개념 |
+
+## 실행 방법
+
+```bash
+cd backend
+npm install          # npm 10에서 오류가 나면: npx npm@11 install
+cp .env.example .env # DATABASE_URL, ANTHROPIC_API_KEY 입력
+npm run db:migrate   # 테이블 생성
+npm run start:dev    # http://localhost:3000
+```
+
+PostgreSQL은 로컬에 설치하거나 [Neon](https://neon.tech) 같은 무료 클라우드 DB를 쓰면 됩니다.
+
+### 테스트
+
+```bash
+npm test             # 단위 테스트 (PDF 추출, 페이지 묶기, AI 결과 검증)
+npm run test:e2e     # 업로드 → 풀기 → 오답 노트 전체 흐름 (TEST_DATABASE_URL의 DB를 비우고 사용)
+```
+
+e2e 테스트는 실제 Claude API 대신 가짜 생성기를 끼워 넣어 비용 없이, 항상 같은 결과로 돌아갑니다.
+
+## 앞으로 할 일
+
+- [ ] 로그인 (지금은 `demo` 사용자 한 명)
+- [ ] React 프론트엔드: 업로드, 문제 풀기, 오답 노트 화면
+- [ ] 서버 재시작 시 `processing`에 멈춘 자료 다시 처리 (작업 큐)
+- [ ] 배포 + GitHub Actions CI
+- [ ] 주관식 문제와 AI 채점, 취약 개념 위주 재출제
