@@ -37,6 +37,7 @@ PDF 업로드 ──▶ 페이지별 텍스트 추출 ──▶ DB 저장 (statu
 
 ## 기술 스택
 
+- **Frontend**: React 19, TypeScript, Vite, React Router
 - **Backend**: NestJS 12, TypeScript, Drizzle ORM, PostgreSQL
 - **AI**: Anthropic Claude API (`@anthropic-ai/sdk`, structured outputs)
 - **PDF**: unpdf (pdf.js) + CMap
@@ -76,6 +77,18 @@ npm run start:dev    # http://localhost:3000
 
 PostgreSQL은 로컬에 설치하거나 [Neon](https://neon.tech) 같은 무료 클라우드 DB를 쓰면 됩니다.
 
+프론트엔드:
+
+```bash
+cd frontend
+npm install
+npm run dev          # http://localhost:5173 (백엔드 주소는 VITE_API_URL, 기본 http://localhost:3000)
+npm run dev:demo     # 백엔드 없이 예시 데이터로 화면만 보기
+```
+
+Claude API 키 없이 전체 흐름을 확인하려면 백엔드 `.env`에 `QUIZ_GENERATOR=sample`을 넣으세요.
+PDF 각 페이지의 제목으로 형식만 맞춘 예시 문제를 만듭니다.
+
 ### 테스트
 
 ```bash
@@ -88,7 +101,7 @@ e2e 테스트는 실제 Claude API 대신 가짜 생성기를 끼워 넣어 비�
 ## 앞으로 할 일
 
 - [ ] 로그인 (지금은 `demo` 사용자 한 명)
-- [ ] React 프론트엔드: 업로드, 문제 풀기, 오답 노트 화면
+- [x] React 프론트엔드: 업로드, 개념 카드, 문제 풀기, 오답 노트·취약 개념 화면
 - [ ] 서버 재시작 시 `processing`에 멈춘 자료 다시 처리 (작업 큐)
 - [ ] 배포 + GitHub Actions CI
 - [ ] 주관식 문제와 AI 채점, 취약 개념 위주 재출제

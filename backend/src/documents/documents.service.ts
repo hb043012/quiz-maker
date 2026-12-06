@@ -92,15 +92,13 @@ export class DocumentsService {
         .insert(documents)
         .values({ userId, title, pageCount: pages.length })
         .returning();
-      await tx
-        .insert(documentPages)
-        .values(
-          pages.map((p) => ({
-            documentId: created.id,
-            pageNumber: p.pageNumber,
-            text: p.text,
-          })),
-        );
+      await tx.insert(documentPages).values(
+        pages.map((p) => ({
+          documentId: created.id,
+          pageNumber: p.pageNumber,
+          text: p.text,
+        })),
+      );
       return created;
     });
 
@@ -183,15 +181,13 @@ export class DocumentsService {
             })
             .returning({ id: concepts.id });
           if (concept.questions.length > 0) {
-            await tx
-              .insert(questions)
-              .values(
-                concept.questions.map((q) => ({
-                  documentId,
-                  conceptId: savedConcept.id,
-                  ...q,
-                })),
-              );
+            await tx.insert(questions).values(
+              concept.questions.map((q) => ({
+                documentId,
+                conceptId: savedConcept.id,
+                ...q,
+              })),
+            );
           }
         }
         await tx
