@@ -186,6 +186,7 @@ export function createDemoApi(): Api {
       pageCount: 9,
       status,
       errorMessage: null,
+      droppedQuestionCount: status === 'ready' ? 1 : 0,
       createdAt: new Date().toISOString(),
     };
     docs.unshift(doc);
@@ -257,6 +258,7 @@ export function createDemoApi(): Api {
       setTimeout(() => {
         fill(doc.id);
         doc.status = 'ready';
+        doc.droppedQuestionCount = 1;
       }, 3500);
       return { ...doc };
     },

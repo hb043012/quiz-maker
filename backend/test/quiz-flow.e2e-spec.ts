@@ -2,21 +2,45 @@ import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import type { QuestionToSolve, SolvedAnswers } from '../src/ai/answer-check.js';
 import type { PageChunk } from '../src/ai/chunk-pages.js';
 import type { GeneratedQuiz } from '../src/ai/generated-quiz.js';
 import { QuizGenerator } from '../src/ai/quiz-generator.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
+import { DB, type Database } from '../src/db/db.module.js';
+import { documentPages, documents } from '../src/db/schema.js';
 import { DocumentsService } from '../src/documents/documents.service.js';
 
 const pdf = readFileSync(
   new URL('./fixtures/tcp-lecture.pdf', import.meta.url),
 );
+const imagePdf = readFileSync(
+  new URL('./fixtures/image-pages.pdf', import.meta.url),
+);
 
-/** 실제 Claude API 대신 쓰는 가짜 생성기. 정답은 항상 0번 보기. */
+/**
+ * 실제 Claude API 대신 쓰는 가짜 생성기.
+ * 다시 풀기(solve)는 항상 0번 보기를 고르므로, 정답이 0번이 아닌 문제는 독립 풀이 검증에서 빠진다.
+ */
 class FakeQuizGenerator extends QuizGenerator {
   fail = false;
   calls: PageChunk[] = [];
+  solveCalls: QuestionToSolve[][] = [];
+
+  async solve(
+    _chunk: PageChunk,
+    questions: QuestionToSolve[],
+  ): Promise<SolvedAnswers> {
+    this.solveCalls.push(questions);
+    return {
+      answers: questions.map((q) => ({
+        questionNumber: q.questionNumber,
+        solution: '',
+        answerIndex: 0,
+      })),
+    };
+  }
 
   async generate(chunk: PageChunk): Promise<GeneratedQuiz> {
     this.calls.push(chunk);
@@ -30,6 +54,8 @@ class FakeQuizGenerator extends QuizGenerator {
           questions: [
             {
               prompt: 'TCP 연결 수립 절차는?',
+              solution: 'SYN, SYN-ACK, ACK',
+              answerText: '3-way handshake',
               choices: [
                 '3-way handshake',
                 '2-way handshake',
@@ -41,6 +67,8 @@ class FakeQuizGenerator extends QuizGenerator {
             },
             {
               prompt: '보기가 3개뿐인 잘못된 문제',
+              solution: '',
+              answerText: 'a',
               choices: ['a', 'b', 'c'],
               answerIndex: 0,
               explanation: '검증에서 버려져야 함',
@@ -55,9 +83,19 @@ class FakeQuizGenerator extends QuizGenerator {
           questions: [
             {
               prompt: '흐름 제어에 쓰이는 방식은?',
+              solution: '윈도우 크기로 송신량을 조절한다.',
               choices: ['슬라이딩 윈도우', '3-way handshake', 'DNS', 'ARP'],
               answerIndex: 0,
+              answerText: '슬라이딩 윈도우',
               explanation: '윈도우 크기로 송신량을 조절한다.',
+            },
+            {
+              prompt: '다시 풀면 다른 답이 나오는 문제',
+              solution: '',
+              choices: ['가', '나', '다', '라'],
+              answerIndex: 1, // 독립 풀이(항상 0번)와 다름 → 빠져야 한다
+              answerText: '나',
+              explanation: '검증에서 버려져야 함',
             },
           ],
         },
@@ -119,9 +157,20 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
     await waitForProcessing();
     expect(generator.calls).toHaveLength(1);
     expect(generator.calls[0].content).toContain('[p.2]');
+    expect(generator.calls[0].images).toEqual([]);
+    // 형식 검사를 통과한 3문제만 정답 없이 다시 풀게 한다
+    expect(generator.solveCalls[0].map((q) => q.prompt)).toEqual([
+      'TCP 연결 수립 절차는?',
+      '흐름 제어에 쓰이는 방식은?',
+      '다시 풀면 다른 답이 나오는 문제',
+    ]);
+    expect(generator.solveCalls[0][0]).not.toHaveProperty('answerIndex');
 
     const doc = await http.get(`/documents/${documentId}`).expect(200);
-    expect(doc.body.status).toBe('ready');
+    expect(doc.body).toMatchObject({
+      status: 'ready',
+      droppedQuestionCount: 2,
+    });
   });
 
   it('개념 카드에는 요약과 실제로 있는 페이지 번호만 나온다', async () => {
@@ -230,9 +279,29 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
     expect(doc.body.errorMessage).toBeTruthy();
   });
 
-  it('하루 업로드 한도를 넘으면 429', async () => {
-    await upload().expect(202); // 세 번째 업로드 (한도 3)
+  it('그림 페이지는 PNG로 저장되어 AI 요청에 이미지로 함께 간다', async () => {
+    generator.calls = [];
+    const res = await http
+      .post('/documents')
+      .attach('file', imagePdf, {
+        filename: 'image-pages.pdf',
+        contentType: 'application/pdf',
+      })
+      .expect(202); // 세 번째 업로드 (한도 3)
     await waitForProcessing();
+
+    const [chunk] = generator.calls;
+    expect(chunk.images.map((i) => i.pageNumber)).toEqual([2]);
+    expect(chunk.content).toContain('[p.2] (그림 페이지');
+    expect(Buffer.from(chunk.images[0].png).subarray(1, 4).toString()).toBe(
+      'PNG',
+    );
+    expect((await http.get(`/documents/${res.body.id}`)).body.status).toBe(
+      'ready',
+    );
+  });
+
+  it('하루 업로드 한도를 넘으면 429', async () => {
     await upload().expect(429);
   });
 
@@ -243,5 +312,47 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
       .post('/questions/999999/attempts')
       .send({ selectedIndex: 0 })
       .expect(404);
+  });
+});
+
+describe('서버 재시작', () => {
+  it('processing에 멈춘 자료를 시작할 때 이어서 처리한다', async () => {
+    const build = async () => {
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+        .overrideProvider(QuizGenerator)
+        .useValue(new FakeQuizGenerator())
+        .compile();
+      const app = moduleRef.createNestApplication();
+      configureApp(app);
+      return app;
+    };
+
+    // 처리 도중 서버가 꺼진 상황을 DB에 직접 만든다.
+    const first = await build();
+    await first.init();
+    const db = first.get<Database>(DB);
+    const [user] = await db.query.users.findMany({ limit: 1 });
+    const [stuck] = await db
+      .insert(documents)
+      .values({
+        userId: user.id,
+        title: '멈춘 자료',
+        pageCount: 1,
+        status: 'processing',
+      })
+      .returning();
+    await db
+      .insert(documentPages)
+      .values({ documentId: stuck.id, pageNumber: 1, text: 'TCP 개요' });
+    await first.close();
+
+    const second = await build();
+    await second.init(); // onApplicationBootstrap에서 다시 처리 시작
+    await second.get(DocumentsService).whenIdle();
+    const res = await request(second.getHttpServer())
+      .get(`/documents/${stuck.id}`)
+      .expect(200);
+    expect(res.body.status).toBe('ready');
+    await second.close();
   });
 });

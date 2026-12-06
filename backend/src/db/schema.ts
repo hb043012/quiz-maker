@@ -1,5 +1,6 @@
 import {
   boolean,
+  customType,
   index,
   integer,
   jsonb,
@@ -10,6 +11,12 @@ import {
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType: () => 'bytea',
+  toDriver: (value) => Buffer.from(value),
+  fromDriver: (value) => new Uint8Array(value),
+});
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -37,6 +44,10 @@ export const documents = pgTable(
     pageCount: integer('page_count').notNull(),
     status: documentStatus('status').notNull().default('processing'),
     errorMessage: text('error_message'),
+    /** AI가 만든 문제 중 검증에서 걸러진 수 (화면에 "N문제 제외"로 보여준다) */
+    droppedQuestionCount: integer('dropped_question_count')
+      .notNull()
+      .default(0),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -54,6 +65,8 @@ export const documentPages = pgTable(
       .references(() => documents.id, { onDelete: 'cascade' }),
     pageNumber: integer('page_number').notNull(),
     text: text('text').notNull(),
+    /** 글자 대신 그림으로 된 페이지의 PNG. 문제 생성 때 Claude에 이미지로 보낸다. */
+    image: bytea('image'),
   },
   (t) => [unique('document_pages_doc_page_uq').on(t.documentId, t.pageNumber)],
 );

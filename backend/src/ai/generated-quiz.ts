@@ -12,10 +12,14 @@ export const generatedQuizSchema = z.object({
       summary: z.string(),
       pageNumbers: z.array(z.number()),
       questions: z.array(
+        // 필드 순서가 곧 AI가 쓰는 순서다. 정답을 고르기 전에 풀이(solution)부터 쓰게 해서
+        // 계산 문제에서 "정답을 먼저 정하고 풀이를 끼워 맞추는" 실수를 줄인다.
         z.object({
           prompt: z.string(),
+          solution: z.string(),
           choices: z.array(z.string()),
           answerIndex: z.number(),
+          answerText: z.string(),
           explanation: z.string(),
         }),
       ),
@@ -51,6 +55,8 @@ export const CHOICE_COUNT = 4;
  * AI가 만든 결과를 그대로 믿지 않고 걸러낸다.
  * - 개념: 이름·요약이 비었거나, 실제로 보낸 페이지가 하나도 없으면 버린다.
  * - 문제: 보기가 정확히 4개가 아니거나, 빈 보기·중복 보기가 있거나, 정답 번호가 범위를 벗어나면 버린다.
+ * - 정답 일치: answerText(정답 보기 글자)가 answerIndex의 보기와 다르면 버린다.
+ * - 풀이 일치: 풀이의 최종 숫자가 정답이 아닌 다른 보기에만 있으면 버린다 (계산 실수).
  */
 export function validateGeneratedQuiz(
   quiz: GeneratedQuiz,
@@ -107,8 +113,37 @@ function toValidQuestion(
   ) {
     return null;
   }
+  if (normalize(q.answerText) !== normalize(choices[q.answerIndex]))
+    return null;
+  if (!solutionMatchesAnswer(q.solution, choices, q.answerIndex)) return null;
 
   return { prompt, choices, answerIndex: q.answerIndex, explanation };
+}
+
+const normalize = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+
+/** 세 자리 이상 숫자만 본다 (20×1년, 2년 같은 작은 수는 무시). 쉼표는 지운다. */
+export function extractNumbers(text: string): string[] {
+  return [...text.matchAll(/\d[\d,]*(?:\.\d+)?/g)]
+    .map((m) => m[0].replace(/,/g, '').replace(/\.0+$/, ''))
+    .filter((n) => n.replace('.', '').length >= 3);
+}
+
+/**
+ * 풀이의 마지막 숫자(최종 답)가 정답 보기에 있으면 통과.
+ * 정답 보기에는 없고 다른 보기에만 있으면 계산과 정답이 어긋난 것이므로 실패.
+ * 계산이 없는 문제(풀이에 큰 숫자가 없음)나, 어느 보기에도 없는 숫자는 판단하지 않고 통과시킨다.
+ */
+export function solutionMatchesAnswer(
+  solution: string,
+  choices: string[],
+  answerIndex: number,
+): boolean {
+  const final = extractNumbers(solution).at(-1);
+  if (!final) return true;
+  const inChoice = choices.map((c) => extractNumbers(c).includes(final));
+  if (inChoice[answerIndex]) return true;
+  return !inChoice.some(Boolean);
 }
 
 /** 여러 묶음에서 같은 개념이 나오면 하나로 합친다 (이름 기준, 대소문자·공백 무시). */

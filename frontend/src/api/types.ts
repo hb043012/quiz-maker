@@ -8,6 +8,8 @@ export interface QuizDocument {
   pageCount: number;
   status: DocumentStatus;
   errorMessage: string | null;
+  /** AI가 만든 문제 중 검증에서 걸러진 수 */
+  droppedQuestionCount: number;
   createdAt: string;
 }
 

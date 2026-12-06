@@ -6,10 +6,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  type OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, asc, count, desc, eq, gte, sql } from 'drizzle-orm';
-import { chunkPages } from '../ai/chunk-pages.js';
+import { keepAgreedQuestions, toQuestionsToSolve } from '../ai/answer-check.js';
+import { chunkPages, type PageChunk } from '../ai/chunk-pages.js';
 import {
   mergeConcepts,
   validateGeneratedQuiz,
@@ -35,6 +37,8 @@ export interface DocumentDto {
   pageCount: number;
   status: 'processing' | 'ready' | 'failed';
   errorMessage: string | null;
+  /** AI가 만든 문제 중 검증에서 걸러진 수 */
+  droppedQuestionCount: number;
   createdAt: Date;
 }
 
@@ -47,9 +51,11 @@ export interface ConceptCardDto {
 }
 
 @Injectable()
-export class DocumentsService {
+export class DocumentsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(DocumentsService.name);
   private readonly dailyUploadLimit: number;
+  /** 문제를 만든 뒤 정답을 모르는 상태로 한 번 더 풀어서 정답이 맞는지 확인할지 */
+  private readonly verifyAnswers: boolean;
   /** 처리 중인 작업. 테스트에서 끝날 때까지 기다리거나, 종료 시 정리하는 데 쓴다. */
   private readonly running = new Map<number, Promise<void>>();
 
@@ -59,6 +65,22 @@ export class DocumentsService {
     config: ConfigService,
   ) {
     this.dailyUploadLimit = Number(config.get('DAILY_UPLOAD_LIMIT') ?? 5);
+    this.verifyAnswers = config.get('QUIZ_VERIFY') !== 'false';
+  }
+
+  /**
+   * 서버가 처리 도중 꺼졌다 켜지면 processing에 멈춘 자료가 남는다.
+   * 페이지 원문(그림 포함)은 DB에 있으므로 시작할 때 이어서 처리한다.
+   */
+  async onApplicationBootstrap() {
+    const stuck = await this.db
+      .select({ id: documents.id })
+      .from(documents)
+      .where(eq(documents.status, 'processing'));
+    for (const { id } of stuck) {
+      this.logger.log(`document ${id}: 이전에 끝나지 않은 처리를 다시 시작`);
+      this.startProcessing(id);
+    }
   }
 
   async upload(
@@ -97,6 +119,7 @@ export class DocumentsService {
           documentId: created.id,
           pageNumber: p.pageNumber,
           text: p.text,
+          image: p.image ?? null,
         })),
       );
       return created;
@@ -126,6 +149,7 @@ export class DocumentsService {
   }
 
   private startProcessing(documentId: number) {
+    if (this.running.has(documentId)) return;
     const job = this.process(documentId).finally(() =>
       this.running.delete(documentId),
     );
@@ -143,33 +167,34 @@ export class DocumentsService {
         .select({
           pageNumber: documentPages.pageNumber,
           text: documentPages.text,
+          image: documentPages.image,
         })
         .from(documentPages)
         .where(eq(documentPages.documentId, documentId))
         .orderBy(asc(documentPages.pageNumber));
 
       const results: ValidConcept[][] = [];
+      let dropped = 0;
       // 비용과 API 요청 제한을 고려해 묶음을 하나씩 순서대로 처리한다.
-      for (const chunk of chunkPages(pages)) {
-        const generated = await this.generator.generate(chunk);
-        const allowed = new Set(chunk.pages.map((p) => p.pageNumber));
-        const validated = validateGeneratedQuiz(generated, allowed);
-        if (validated.droppedQuestions > 0 || validated.droppedConcepts > 0) {
-          this.logger.warn(
-            `document ${documentId}: 검증에서 개념 ${validated.droppedConcepts}개, 문제 ${validated.droppedQuestions}개를 버림`,
-          );
-        }
-        results.push(validated.concepts);
+      const chunks = chunkPages(
+        pages.map((p) => ({ ...p, image: p.image ?? undefined })),
+      );
+      for (const chunk of chunks) {
+        const { concepts: checked, dropped: droppedInChunk } =
+          await this.generateChecked(documentId, chunk);
+        results.push(checked);
+        dropped += droppedInChunk;
       }
 
       const merged = mergeConcepts(results);
-      if (merged.length === 0) {
-        throw new Error(
-          '강의자료에서 문제를 만들 만한 개념을 찾지 못했습니다.',
-        );
+      const questionTotal = merged.reduce((n, c) => n + c.questions.length, 0);
+      if (merged.length === 0 || questionTotal === 0) {
+        throw new Error('검증을 통과한 문제가 하나도 없습니다.');
       }
 
       await this.db.transaction(async (tx) => {
+        // 재시작으로 다시 처리하는 경우를 위해 이전에 저장된 결과를 지운다.
+        await tx.delete(concepts).where(eq(concepts.documentId, documentId));
         for (const concept of merged) {
           const [savedConcept] = await tx
             .insert(concepts)
@@ -192,7 +217,7 @@ export class DocumentsService {
         }
         await tx
           .update(documents)
-          .set({ status: 'ready' })
+          .set({ status: 'ready', droppedQuestionCount: dropped })
           .where(eq(documents.id, documentId));
       });
     } catch (e) {
@@ -206,6 +231,34 @@ export class DocumentsService {
         })
         .where(eq(documents.id, documentId));
     }
+  }
+
+  /**
+   * 한 묶음에서 문제를 만들고 두 단계로 검증한다.
+   * 1) 형식·정답 일치 검사 (validateGeneratedQuiz)
+   * 2) 독립 풀이: 정답을 숨긴 채 다시 풀게 해서 같은 답이 나온 문제만 남긴다
+   */
+  private async generateChecked(documentId: number, chunk: PageChunk) {
+    const generated = await this.generator.generate(chunk);
+    const allowed = new Set(chunk.pages.map((p) => p.pageNumber));
+    const validated = validateGeneratedQuiz(generated, allowed);
+    let result = validated.concepts;
+    let disagreed = 0;
+
+    const toSolve = toQuestionsToSolve(result);
+    if (this.verifyAnswers && toSolve.length > 0) {
+      const solved = await this.generator.solve(chunk, toSolve);
+      ({ concepts: result, disagreed } = keepAgreedQuestions(result, solved));
+    }
+
+    const dropped = validated.droppedQuestions + disagreed;
+    if (dropped > 0) {
+      this.logger.warn(
+        `document ${documentId}: 형식 검사에서 ${validated.droppedQuestions}문제, ` +
+          `독립 풀이 불일치로 ${disagreed}문제를 제외`,
+      );
+    }
+    return { concepts: result, dropped };
   }
 
   async list(userId: number): Promise<DocumentDto[]> {
@@ -260,6 +313,7 @@ function toDocumentDto(row: typeof documents.$inferSelect): DocumentDto {
     pageCount: row.pageCount,
     status: row.status,
     errorMessage: row.errorMessage,
+    droppedQuestionCount: row.droppedQuestionCount,
     createdAt: row.createdAt,
   };
 }
