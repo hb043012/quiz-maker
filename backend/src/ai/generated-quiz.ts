@@ -23,6 +23,15 @@ export const generatedQuizSchema = z.object({
           explanation: z.string(),
         }),
       ),
+      // 주관식(서술형). 모범 답안과 채점 기준(핵심 내용)을 함께 만들어 AI 채점에 쓴다.
+      shortAnswers: z.array(
+        z.object({
+          prompt: z.string(),
+          modelAnswer: z.string(),
+          keyPoints: z.array(z.string()),
+          explanation: z.string(),
+        }),
+      ),
     }),
   ),
 });
@@ -36,11 +45,19 @@ export interface ValidQuestion {
   explanation: string;
 }
 
+export interface ValidShortAnswer {
+  prompt: string;
+  modelAnswer: string;
+  keyPoints: string[];
+  explanation: string;
+}
+
 export interface ValidConcept {
   name: string;
   summary: string;
   pageNumbers: number[];
   questions: ValidQuestion[];
+  shortAnswers: ValidShortAnswer[];
 }
 
 export interface ValidationResult {
@@ -50,6 +67,8 @@ export interface ValidationResult {
 }
 
 export const CHOICE_COUNT = 4;
+/** 주관식 채점 기준은 1~5개. 너무 많으면 답안에 다 쓰기 어렵고 채점도 흔들린다. */
+export const MAX_KEY_POINTS = 5;
 
 /**
  * AI가 만든 결과를 그대로 믿지 않고 걸러낸다.
@@ -77,7 +96,8 @@ export function validateGeneratedQuiz(
 
     if (!name || !summary || pageNumbers.length === 0) {
       result.droppedConcepts += 1;
-      result.droppedQuestions += concept.questions.length;
+      result.droppedQuestions +=
+        concept.questions.length + concept.shortAnswers.length;
       continue;
     }
 
@@ -88,7 +108,20 @@ export function validateGeneratedQuiz(
       else result.droppedQuestions += 1;
     }
 
-    result.concepts.push({ name, summary, pageNumbers, questions });
+    const shortAnswers: ValidShortAnswer[] = [];
+    for (const q of concept.shortAnswers) {
+      const valid = toValidShortAnswer(q);
+      if (valid) shortAnswers.push(valid);
+      else result.droppedQuestions += 1;
+    }
+
+    result.concepts.push({
+      name,
+      summary,
+      pageNumbers,
+      questions,
+      shortAnswers,
+    });
   }
 
   return result;
@@ -118,6 +151,25 @@ function toValidQuestion(
   if (!solutionMatchesAnswer(q.solution, choices, q.answerIndex)) return null;
 
   return { prompt, choices, answerIndex: q.answerIndex, explanation };
+}
+
+/**
+ * 주관식: 문제·모범 답안·해설이 있고, 채점 기준이 1~5개이며 서로 겹치지 않아야 한다.
+ * 모범 답안이 문제를 그대로 되풀이하면(답을 알려주는 문제) 버린다.
+ */
+function toValidShortAnswer(
+  q: GeneratedQuiz['concepts'][number]['shortAnswers'][number],
+): ValidShortAnswer | null {
+  const prompt = q.prompt.trim();
+  const modelAnswer = q.modelAnswer.trim();
+  const explanation = q.explanation.trim();
+  const keyPoints = [...new Set(q.keyPoints.map((k) => k.trim()))].filter(
+    Boolean,
+  );
+  if (!prompt || !modelAnswer || !explanation) return null;
+  if (keyPoints.length === 0 || keyPoints.length > MAX_KEY_POINTS) return null;
+  if (normalize(prompt) === normalize(modelAnswer)) return null;
+  return { prompt, modelAnswer, keyPoints, explanation };
 }
 
 const normalize = (s: string) => s.replace(/\s+/g, '').toLowerCase();
@@ -157,6 +209,7 @@ export function mergeConcepts(groups: ValidConcept[][]): ValidConcept[] {
         ...concept,
         pageNumbers: [...concept.pageNumbers],
         questions: [...concept.questions],
+        shortAnswers: [...concept.shortAnswers],
       });
       continue;
     }
@@ -164,6 +217,7 @@ export function mergeConcepts(groups: ValidConcept[][]): ValidConcept[] {
       ...new Set([...existing.pageNumbers, ...concept.pageNumbers]),
     ].sort((a, b) => a - b);
     existing.questions.push(...concept.questions);
+    existing.shortAnswers.push(...concept.shortAnswers);
   }
   return [...byKey.values()];
 }

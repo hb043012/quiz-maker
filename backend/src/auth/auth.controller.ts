@@ -30,8 +30,11 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  login(@Body({ schema: credentialsSchema }) body: Credentials) {
-    return this.auth.login(body.nickname, body.password);
+  login(
+    @Body({ schema: credentialsSchema }) body: Credentials,
+    @Req() req: Request,
+  ) {
+    return this.auth.login(body.nickname, body.password, req.ip ?? 'unknown');
   }
 
   @Post('logout')

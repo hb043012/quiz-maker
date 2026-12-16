@@ -130,7 +130,7 @@ const SAMPLE: SeedConcept[] = [
   },
 ];
 
-interface StoredQuestion extends Question {
+interface StoredQuestion extends Omit<Question, 'type'> {
   documentId: number;
   answerIndex: number;
   explanation: string;
@@ -291,16 +291,21 @@ export function createDemoApi(): Api {
         .filter((q) => q.documentId === documentId)
         .map(({ id, conceptId, conceptName, prompt, choices }) => ({
           id,
+          type: 'multiple_choice' as const,
           conceptId,
           conceptName,
           prompt,
           choices,
         }));
     },
-    async submitAttempt(questionId, selectedIndex): Promise<AttemptResult> {
+    async submitAttempt(questionId, input): Promise<AttemptResult> {
       await wait(200);
       const q = questions.find((x) => x.id === questionId);
       if (!q) throw new ApiError(404, '문제를 찾을 수 없습니다.');
+      // 데모 자료에는 객관식만 있다 (주관식 AI 채점은 실제 서버에서만)
+      if (!('selectedIndex' in input))
+        throw new ApiError(400, '객관식은 selectedIndex로 답해 주세요.');
+      const { selectedIndex } = input;
       const isCorrect = q.answerIndex === selectedIndex;
       attempts.push({
         questionId,
@@ -309,6 +314,7 @@ export function createDemoApi(): Api {
         createdAt: Date.now(),
       });
       return {
+        type: 'multiple_choice',
         isCorrect,
         answerIndex: q.answerIndex,
         explanation: q.explanation,
@@ -331,10 +337,16 @@ export function createDemoApi(): Api {
         .map(({ a, q }) => ({
           questionId: q.id,
           documentId: q.documentId,
+          type: 'multiple_choice' as const,
           prompt: q.prompt,
           choices: q.choices,
           answerIndex: q.answerIndex,
           lastSelectedIndex: a.selectedIndex,
+          lastAnswerText: null,
+          lastScore: null,
+          lastFeedback: null,
+          modelAnswer: null,
+          keyPoints: null,
           explanation: q.explanation,
           wrongCount: attempts.filter(
             (x) => x.questionId === q.id && !x.isCorrect,
@@ -378,6 +390,40 @@ export function createDemoApi(): Api {
             y.wrongCount - x.wrongCount ||
             x.conceptId - y.conceptId,
         );
+    },
+    async reviewQuiz(documentId) {
+      const weak = await this.weakConcepts(documentId);
+      const latest = new Map<number, Attempt>();
+      for (const a of attempts) latest.set(a.questionId, a);
+      return weak
+        .flatMap((c) =>
+          questions
+            .filter((q) => q.conceptId === c.conceptId)
+            .filter((q) => latest.get(q.id)?.isCorrect !== true)
+            .map((q) => ({
+              id: q.id,
+              type: 'multiple_choice' as const,
+              conceptId: q.conceptId,
+              conceptName: q.conceptName,
+              prompt: q.prompt,
+              choices: q.choices,
+              reason: latest.has(q.id)
+                ? ('wrong' as const)
+                : ('unsolved' as const),
+              conceptWrongRate: c.wrongRate,
+            })),
+        )
+        .sort(
+          (x, y) => Number(y.reason === 'wrong') - Number(x.reason === 'wrong'),
+        )
+        .slice(0, 10);
+    },
+    async moreQuestions() {
+      await wait(300);
+      throw new ApiError(
+        400,
+        '데모 모드에서는 AI로 문제를 더 만들 수 없어요. 실제 서버에서 써 보세요.',
+      );
     },
   };
 }

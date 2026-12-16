@@ -8,6 +8,7 @@ import {
 import { and, eq, gt } from 'drizzle-orm';
 import { DB, type Database } from '../db/db.module.js';
 import { sessions, users } from '../db/schema.js';
+import { LoginLimiter } from './login-limiter.js';
 import { hashPassword, verifyPassword } from './password.js';
 
 export const SESSION_DAYS = 30;
@@ -27,7 +28,10 @@ const sha256 = (value: string) =>
 
 @Injectable()
 export class AuthService {
-  constructor(@Inject(DB) private readonly db: Database) {}
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    private readonly limiter: LoginLimiter,
+  ) {}
 
   async signup(nickname: string, password: string): Promise<SessionDto> {
     const passwordHash = await hashPassword(password);
@@ -40,15 +44,25 @@ export class AuthService {
     return this.createSession(created);
   }
 
-  async login(nickname: string, password: string): Promise<SessionDto> {
+  async login(
+    nickname: string,
+    password: string,
+    ip: string,
+  ): Promise<SessionDto> {
+    // 비밀번호를 확인하기 전에 막아야 공격자가 계속 맞춰 볼 수 없다.
+    this.limiter.assertAllowed(nickname, ip);
     const [user] = await this.db
       .select()
       .from(users)
       .where(eq(users.nickname, nickname));
     // 사용자가 없어도 비밀번호 검사를 똑같이 해서 응답 시간이 같게 한다.
     const ok = await verifyPassword(password, user?.passwordHash);
-    if (!user || !ok)
+    if (!user || !ok) {
+      // 없는 닉네임도 똑같이 세야 잠금 여부로 가입 여부를 알 수 없다.
+      this.limiter.recordFailure(nickname, ip);
       throw new UnauthorizedException('닉네임 또는 비밀번호가 맞지 않습니다.');
+    }
+    this.limiter.recordSuccess(nickname);
     return this.createSession({ id: user.id, nickname: user.nickname });
   }
 

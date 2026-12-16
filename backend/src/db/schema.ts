@@ -105,6 +105,12 @@ export const concepts = pgTable(
   (t) => [index('concepts_document_idx').on(t.documentId)],
 );
 
+// 객관식(4지선다)과 주관식(서술형, AI 채점)
+export const questionType = pgEnum('question_type', [
+  'multiple_choice',
+  'short_answer',
+]);
+
 export const questions = pgTable(
   'questions',
   {
@@ -115,9 +121,16 @@ export const questions = pgTable(
     conceptId: integer('concept_id')
       .notNull()
       .references(() => concepts.id, { onDelete: 'cascade' }),
+    type: questionType('type').notNull().default('multiple_choice'),
     prompt: text('prompt').notNull(),
+    /** 객관식 보기 4개. 주관식은 빈 배열 */
     choices: jsonb('choices').$type<string[]>().notNull(),
-    answerIndex: integer('answer_index').notNull(),
+    /** 객관식 정답 위치. 주관식은 null */
+    answerIndex: integer('answer_index'),
+    /** 주관식 모범 답안 */
+    modelAnswer: text('model_answer'),
+    /** 주관식 채점 기준 (답안에 들어가야 할 핵심 내용) */
+    keyPoints: jsonb('key_points').$type<string[]>(),
     explanation: text('explanation').notNull(),
   },
   (t) => [index('questions_document_idx').on(t.documentId)],
@@ -134,7 +147,14 @@ export const attempts = pgTable(
     questionId: integer('question_id')
       .notNull()
       .references(() => questions.id, { onDelete: 'cascade' }),
-    selectedIndex: integer('selected_index').notNull(),
+    /** 객관식에서 고른 보기. 주관식은 null */
+    selectedIndex: integer('selected_index'),
+    /** 주관식 답안 */
+    answerText: text('answer_text'),
+    /** 주관식 AI 채점 점수 (0~100) */
+    score: integer('score'),
+    /** 주관식 AI 채점 의견 */
+    feedback: text('feedback'),
     isCorrect: boolean('is_correct').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -143,4 +163,22 @@ export const attempts = pgTable(
   (t) => [
     index('attempts_user_question_idx').on(t.userId, t.questionId, t.createdAt),
   ],
+);
+
+// 사용자별 AI 호출 기록 (주관식 채점, 취약 개념 추가 문제). 하루 사용량 제한에 쓴다.
+export const aiUsageKind = pgEnum('ai_usage_kind', ['grade', 'generate_more']);
+
+export const aiUsage = pgTable(
+  'ai_usage',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: aiUsageKind('kind').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index('ai_usage_user_kind_idx').on(t.userId, t.kind, t.createdAt)],
 );

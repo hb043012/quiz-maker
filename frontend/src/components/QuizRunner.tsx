@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { api, type AttemptResult, type Question } from '../api/index.ts';
 import { useAsync } from '../hooks.ts';
-import { CHOICE_LABELS } from '../constants.ts';
+import { CHOICE_LABELS, MAX_ANSWER_LENGTH } from '../constants.ts';
 import { ConceptBox, Empty, ErrorState, Loading } from './common.tsx';
 
 export function QuizRunner({ documentId }: { documentId: number }) {
@@ -81,7 +81,7 @@ export function QuizRunner({ documentId }: { documentId: number }) {
   );
 }
 
-/** 문제 하나: 보기 선택 → 제출 → 채점 결과·해설·개념 카드 */
+/** 문제 하나: 보기 선택(객관식) 또는 답안 작성(주관식) → 제출 → 채점 결과·해설·개념 카드 */
 export function QuestionCard({
   question,
   number,
@@ -90,6 +90,7 @@ export function QuestionCard({
   nextLabel = '다음 문제',
 }: {
   question: Pick<Question, 'id' | 'prompt' | 'choices'> & {
+    type?: Question['type'];
     conceptName?: string;
   };
   number?: number;
@@ -97,17 +98,28 @@ export function QuestionCard({
   onNext?: (wasCorrect: boolean) => void;
   nextLabel?: string;
 }) {
+  const isShort = question.type === 'short_answer';
   const [selected, setSelected] = useState<number>();
+  const [answerText, setAnswerText] = useState('');
   const [result, setResult] = useState<AttemptResult>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
 
+  const canSubmit = isShort
+    ? answerText.trim().length > 0
+    : selected !== undefined;
+
   async function submit() {
-    if (selected === undefined) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setError(undefined);
     try {
-      setResult(await api.submitAttempt(question.id, selected));
+      setResult(
+        await api.submitAttempt(
+          question.id,
+          isShort ? { answerText } : { selectedIndex: selected! },
+        ),
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : '제출에 실패했어요.');
     } finally {
@@ -115,9 +127,11 @@ export function QuestionCard({
     }
   }
 
+  const answerIndex =
+    result?.type === 'multiple_choice' ? result.answerIndex : undefined;
   const choiceClass = (i: number) => {
     if (!result) return selected === i ? 'choice choice-selected' : 'choice';
-    if (i === result.answerIndex) return 'choice choice-correct';
+    if (i === answerIndex) return 'choice choice-correct';
     if (i === selected) return 'choice choice-wrong';
     return 'choice choice-dim';
   };
@@ -131,50 +145,72 @@ export function QuestionCard({
             {total ? ` / ${total}` : ''}
           </span>
         )}
+        {isShort && <span className="chip chip-accent">주관식</span>}
         {question.conceptName && (
           <span className="chip">{question.conceptName}</span>
         )}
       </div>
       <h2>{question.prompt}</h2>
 
-      <div className="choices" role="radiogroup">
-        {question.choices.map((choice, i) => (
-          <button
-            key={i}
-            role="radio"
-            aria-checked={selected === i}
-            className={choiceClass(i)}
-            disabled={!!result}
-            onClick={() => setSelected(i)}
-          >
-            <span className="choice-label">{CHOICE_LABELS[i]}</span>
-            {choice}
-          </button>
-        ))}
-      </div>
+      {isShort ? (
+        <div className="stack-sm">
+          <textarea
+            className="answer-input"
+            rows={4}
+            maxLength={MAX_ANSWER_LENGTH}
+            placeholder="답안을 한두 문장으로 써 주세요. AI가 채점 기준별로 채점해요."
+            value={answerText}
+            disabled={!!result || submitting}
+            onChange={(e) => setAnswerText(e.target.value)}
+          />
+          <span className="muted small answer-count">
+            {answerText.length} / {MAX_ANSWER_LENGTH}
+          </span>
+        </div>
+      ) : (
+        <div className="choices" role="radiogroup">
+          {question.choices.map((choice, i) => (
+            <button
+              key={i}
+              role="radio"
+              aria-checked={selected === i}
+              className={choiceClass(i)}
+              disabled={!!result}
+              onClick={() => setSelected(i)}
+            >
+              <span className="choice-label">{CHOICE_LABELS[i]}</span>
+              {choice}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && <p className="error-text small">{error}</p>}
 
       {!result ? (
         <button
           className="btn btn-primary"
-          disabled={selected === undefined || submitting}
+          disabled={!canSubmit || submitting}
           onClick={() => void submit()}
         >
-          {submitting ? '채점 중…' : '제출'}
+          {submitting ? (isShort ? 'AI가 채점 중…' : '채점 중…') : '제출'}
         </button>
       ) : (
         <div className="stack">
-          <div
-            className={`verdict ${result.isCorrect ? 'verdict-ok' : 'verdict-no'}`}
-          >
-            <strong>
-              {result.isCorrect
-                ? '정답이에요'
-                : `오답 · 정답은 ${CHOICE_LABELS[result.answerIndex]}`}
-            </strong>
-            <p>{result.explanation}</p>
-          </div>
+          {result.type === 'multiple_choice' ? (
+            <div
+              className={`verdict ${result.isCorrect ? 'verdict-ok' : 'verdict-no'}`}
+            >
+              <strong>
+                {result.isCorrect
+                  ? '정답이에요'
+                  : `오답 · 정답은 ${CHOICE_LABELS[result.answerIndex]}`}
+              </strong>
+              <p>{result.explanation}</p>
+            </div>
+          ) : (
+            <ShortAnswerResult result={result} />
+          )}
           {!result.isCorrect && <ConceptBox concept={result.concept} />}
           {onNext && (
             <button
@@ -187,5 +223,52 @@ export function QuestionCard({
         </div>
       )}
     </article>
+  );
+}
+
+const VERDICT_LABEL = {
+  correct: '정답이에요',
+  partial: '부분 정답',
+  incorrect: '오답',
+} as const;
+
+/** 주관식 채점 결과: 점수, 채점 기준별로 담았는지, AI 의견, 모범 답안 */
+function ShortAnswerResult({
+  result,
+}: {
+  result: Extract<AttemptResult, { type: 'short_answer' }>;
+}) {
+  const matched = new Set(result.matchedKeyPoints);
+  return (
+    <div
+      className={`verdict ${
+        result.verdict === 'correct'
+          ? 'verdict-ok'
+          : result.verdict === 'partial'
+            ? 'verdict-partial'
+            : 'verdict-no'
+      }`}
+    >
+      <strong>
+        {VERDICT_LABEL[result.verdict]} · {result.score}점
+      </strong>
+      <ul className="keypoints">
+        {result.keyPoints.map((k, i) => (
+          <li key={i} className={matched.has(i) ? 'kp-met' : 'kp-miss'}>
+            <span aria-hidden>{matched.has(i) ? '✓' : '✗'}</span>
+            <span className="sr-only">
+              {matched.has(i) ? '담음' : '빠짐'}:
+            </span>{' '}
+            {k}
+          </li>
+        ))}
+      </ul>
+      {result.feedback && <p>{result.feedback}</p>}
+      <div className="model-answer">
+        <span className="eyebrow">모범 답안</span>
+        <p>{result.modelAnswer}</p>
+      </div>
+      <p className="muted small">{result.explanation}</p>
+    </div>
   );
 }

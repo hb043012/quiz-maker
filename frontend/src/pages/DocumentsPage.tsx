@@ -20,7 +20,7 @@ export function DocumentsPage() {
       <section>
         <h1>내 강의자료</h1>
         <p className="muted">
-          PDF를 올리면 핵심 개념 요약과 객관식 문제를 만들어 드려요.
+          PDF를 올리면 핵심 개념 요약과 객관식·주관식 문제를 만들어 드려요.
         </p>
       </section>
 

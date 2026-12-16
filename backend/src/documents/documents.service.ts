@@ -9,15 +9,21 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, asc, count, desc, eq, gte, sql } from 'drizzle-orm';
-import { keepAgreedQuestions, toQuestionsToSolve } from '../ai/answer-check.js';
+import { and, asc, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import {
+  keepAgreedQuestions,
+  keepGradableShortAnswers,
+  toQuestionsToSolve,
+} from '../ai/answer-check.js';
+import { toGrade } from '../ai/answer-grading.js';
 import { chunkPages, type PageChunk } from '../ai/chunk-pages.js';
 import {
   mergeConcepts,
   validateGeneratedQuiz,
   type ValidConcept,
 } from '../ai/generated-quiz.js';
-import { QuizGenerator } from '../ai/quiz-generator.js';
+import { AiUsageService } from '../ai/ai-usage.service.js';
+import { type GenerateFocus, QuizGenerator } from '../ai/quiz-generator.js';
 import { DB, type Database } from '../db/db.module.js';
 import { concepts, documentPages, documents, questions } from '../db/schema.js';
 import { PdfReadError, readPdfPages } from './pdf-text.js';
@@ -62,6 +68,7 @@ export class DocumentsService implements OnApplicationBootstrap {
   constructor(
     @Inject(DB) private readonly db: Database,
     private readonly generator: QuizGenerator,
+    private readonly usage: AiUsageService,
     config: ConfigService,
   ) {
     this.dailyUploadLimit = Number(config.get('DAILY_UPLOAD_LIMIT') ?? 5);
@@ -187,7 +194,10 @@ export class DocumentsService implements OnApplicationBootstrap {
       }
 
       const merged = mergeConcepts(results);
-      const questionTotal = merged.reduce((n, c) => n + c.questions.length, 0);
+      const questionTotal = merged.reduce(
+        (n, c) => n + c.questions.length + c.shortAnswers.length,
+        0,
+      );
       if (merged.length === 0 || questionTotal === 0) {
         throw new Error('검증을 통과한 문제가 하나도 없습니다.');
       }
@@ -205,15 +215,8 @@ export class DocumentsService implements OnApplicationBootstrap {
               pageNumbers: concept.pageNumbers,
             })
             .returning({ id: concepts.id });
-          if (concept.questions.length > 0) {
-            await tx.insert(questions).values(
-              concept.questions.map((q) => ({
-                documentId,
-                conceptId: savedConcept.id,
-                ...q,
-              })),
-            );
-          }
+          const rows = questionRows(documentId, savedConcept.id, concept);
+          if (rows.length > 0) await tx.insert(questions).values(rows);
         }
         await tx
           .update(documents)
@@ -238,8 +241,12 @@ export class DocumentsService implements OnApplicationBootstrap {
    * 1) 형식·정답 일치 검사 (validateGeneratedQuiz)
    * 2) 독립 풀이: 정답을 숨긴 채 다시 풀게 해서 같은 답이 나온 문제만 남긴다
    */
-  private async generateChecked(documentId: number, chunk: PageChunk) {
-    const generated = await this.generator.generate(chunk);
+  private async generateChecked(
+    documentId: number,
+    chunk: PageChunk,
+    focus?: GenerateFocus,
+  ) {
+    const generated = await this.generator.generate(chunk, focus);
     const allowed = new Set(chunk.pages.map((p) => p.pageNumber));
     const validated = validateGeneratedQuiz(generated, allowed);
     let result = validated.concepts;
@@ -250,15 +257,119 @@ export class DocumentsService implements OnApplicationBootstrap {
       const solved = await this.generator.solve(chunk, toSolve);
       ({ concepts: result, disagreed } = keepAgreedQuestions(result, solved));
     }
+    if (this.verifyAnswers && result.some((c) => c.shortAnswers.length > 0)) {
+      // 주관식은 모범 답안을 채점해 봐서 만점이 나오는 문제만 남긴다.
+      const grades = await Promise.all(
+        result.map((c) =>
+          Promise.all(
+            c.shortAnswers.map(async (q) =>
+              toGrade(
+                await this.generator.grade({
+                  prompt: q.prompt,
+                  modelAnswer: q.modelAnswer,
+                  keyPoints: q.keyPoints,
+                  answerText: q.modelAnswer,
+                }),
+                q.keyPoints.length,
+              ),
+            ),
+          ),
+        ),
+      );
+      const checked = keepGradableShortAnswers(result, grades);
+      result = checked.concepts;
+      disagreed += checked.disagreed;
+    }
 
     const dropped = validated.droppedQuestions + disagreed;
     if (dropped > 0) {
       this.logger.warn(
         `document ${documentId}: 형식 검사에서 ${validated.droppedQuestions}문제, ` +
-          `독립 풀이 불일치로 ${disagreed}문제를 제외`,
+          `독립 풀이·모범 답안 채점 불일치로 ${disagreed}문제를 제외`,
       );
     }
     return { concepts: result, dropped };
+  }
+
+  /**
+   * 취약 개념 추가 문제: 자주 틀리는 개념의 원본 페이지만 다시 보내서,
+   * 기존 문제와 다른 각도의 문제를 더 만든다. 업로드 때와 같은 2단계 검증을 거친다.
+   * AI 응답을 기다렸다가 새로 만든 문제 수를 돌려준다.
+   */
+  async generateMore(
+    userId: number,
+    conceptId: number,
+  ): Promise<{ added: number; dropped: number }> {
+    const [concept] = await this.db
+      .select({
+        id: concepts.id,
+        documentId: concepts.documentId,
+        name: concepts.name,
+        summary: concepts.summary,
+        pageNumbers: concepts.pageNumbers,
+        status: documents.status,
+      })
+      .from(concepts)
+      .innerJoin(documents, eq(documents.id, concepts.documentId))
+      .where(and(eq(concepts.id, conceptId), eq(documents.userId, userId)));
+    if (!concept) throw new NotFoundException('개념을 찾을 수 없습니다.');
+    if (concept.status !== 'ready') {
+      throw new BadRequestException('문제 생성이 끝난 자료만 가능합니다.');
+    }
+
+    await this.usage.consume(userId, 'generate_more');
+
+    const pages = await this.db
+      .select({
+        pageNumber: documentPages.pageNumber,
+        text: documentPages.text,
+        image: documentPages.image,
+      })
+      .from(documentPages)
+      .where(
+        and(
+          eq(documentPages.documentId, concept.documentId),
+          inArray(documentPages.pageNumber, concept.pageNumbers),
+        ),
+      )
+      .orderBy(asc(documentPages.pageNumber));
+    // 개념 하나의 페이지는 보통 몇 쪽이라 첫 묶음이면 충분하다.
+    const [chunk] = chunkPages(
+      pages.map((p) => ({ ...p, image: p.image ?? undefined })),
+    );
+    if (!chunk) throw new BadRequestException('개념의 원본 페이지가 없습니다.');
+
+    const existing = await this.db
+      .select({ prompt: questions.prompt })
+      .from(questions)
+      .where(eq(questions.conceptId, conceptId));
+
+    const { concepts: generated, dropped } = await this.generateChecked(
+      concept.documentId,
+      chunk,
+      {
+        name: concept.name,
+        summary: concept.summary,
+        existingPrompts: existing.map((q) => q.prompt),
+      },
+    );
+
+    // AI가 개념 이름을 조금 바꿔 쓰거나 여러 개로 나눠도 모두 이 개념의 문제로 저장한다.
+    // 기존 문제와 글자가 같은 문제는 뺀다.
+    const seen = new Set(existing.map((q) => q.prompt.replace(/\s+/g, '')));
+    const fresh = <T extends { prompt: string }>(list: T[]) =>
+      list.filter((q) => {
+        const key = q.prompt.replace(/\s+/g, '');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    const rows = questionRows(concept.documentId, conceptId, {
+      questions: fresh(generated.flatMap((c) => c.questions)),
+      shortAnswers: fresh(generated.flatMap((c) => c.shortAnswers)),
+    });
+    if (rows.length > 0) await this.db.insert(questions).values(rows);
+    return { added: rows.length, dropped };
   }
 
   async list(userId: number): Promise<DocumentDto[]> {
@@ -304,6 +415,33 @@ export class DocumentsService implements OnApplicationBootstrap {
     if (!doc) throw new NotFoundException('자료를 찾을 수 없습니다.');
     return doc;
   }
+}
+
+/** 검증을 통과한 객관식·주관식을 questions 테이블 행으로 바꾼다. */
+function questionRows(
+  documentId: number,
+  conceptId: number,
+  concept: Pick<ValidConcept, 'questions' | 'shortAnswers'>,
+): (typeof questions.$inferInsert)[] {
+  return [
+    ...concept.questions.map((q) => ({
+      documentId,
+      conceptId,
+      type: 'multiple_choice' as const,
+      ...q,
+    })),
+    ...concept.shortAnswers.map((q) => ({
+      documentId,
+      conceptId,
+      type: 'short_answer' as const,
+      prompt: q.prompt,
+      choices: [],
+      answerIndex: null,
+      modelAnswer: q.modelAnswer,
+      keyPoints: q.keyPoints,
+      explanation: q.explanation,
+    })),
+  ];
 }
 
 function toDocumentDto(row: typeof documents.$inferSelect): DocumentDto {

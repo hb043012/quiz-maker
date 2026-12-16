@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { QuestionToSolve, SolvedAnswers } from './answer-check.js';
+import type { GradeRequest, GradeResult } from './answer-grading.js';
 import type { PageChunk } from './chunk-pages.js';
 import type { GeneratedQuiz } from './generated-quiz.js';
 import { QuizGenerator } from './quiz-generator.js';
@@ -34,8 +35,32 @@ export class SampleQuizGenerator extends QuizGenerator {
                 explanation: `${page.pageNumber}쪽의 제목이 "${name}"입니다. (QUIZ_GENERATOR=sample 예시 문제)`,
               },
             ],
+            shortAnswers: [
+              {
+                prompt: `[예시] ${page.pageNumber}쪽의 제목을 쓰시오.`,
+                modelAnswer: `${page.pageNumber}쪽의 제목은 "${name}"이다.`,
+                keyPoints: [name],
+                explanation: `(QUIZ_GENERATOR=sample 예시 주관식) 답안에 "${name}"이 들어가면 정답입니다.`,
+              },
+            ],
           };
         }),
+    };
+  }
+
+  /** 예시 채점: 채점 기준 글자가 답안에 그대로 들어 있는지만 본다. */
+  async grade(req: GradeRequest): Promise<GradeResult> {
+    const answer = req.answerText.replace(/\s+/g, '').toLowerCase();
+    const keyPointChecks = req.keyPoints.map((k, i) => ({
+      keyPointNumber: i + 1,
+      reason: '',
+      met: answer.includes(k.replace(/\s+/g, '').toLowerCase()),
+    }));
+    return {
+      keyPointChecks,
+      hasMisconception: false,
+      feedback:
+        '(QUIZ_GENERATOR=sample 예시 채점) 채점 기준 글자가 답안에 있는지만 확인했습니다.',
     };
   }
 

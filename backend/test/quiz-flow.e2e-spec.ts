@@ -4,9 +4,10 @@ import { Test } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import type { QuestionToSolve, SolvedAnswers } from '../src/ai/answer-check.js';
+import type { GradeRequest, GradeResult } from '../src/ai/answer-grading.js';
 import type { PageChunk } from '../src/ai/chunk-pages.js';
 import type { GeneratedQuiz } from '../src/ai/generated-quiz.js';
-import { QuizGenerator } from '../src/ai/quiz-generator.js';
+import { type GenerateFocus, QuizGenerator } from '../src/ai/quiz-generator.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
 import { DB, type Database } from '../src/db/db.module.js';
@@ -43,6 +44,23 @@ class FakeQuizGenerator extends QuizGenerator {
     };
   }
 
+  /** 주관식 채점: 채점 기준 글자가 답안에 있으면 맞힌 것으로 본다 */
+  gradeFail = false;
+  gradeCalls: GradeRequest[] = [];
+  async grade(req: GradeRequest): Promise<GradeResult> {
+    this.gradeCalls.push(req);
+    if (this.gradeFail) throw new Error('AI 채점 서버 오류');
+    return {
+      keyPointChecks: req.keyPoints.map((k, i) => ({
+        keyPointNumber: i + 1,
+        reason: '',
+        met: req.answerText.includes(k),
+      })),
+      hasMisconception: req.answerText.includes('틀린설명'),
+      feedback: '채점 의견',
+    };
+  }
+
   async generate(chunk: PageChunk): Promise<GeneratedQuiz> {
     this.calls.push(chunk);
     if (this.fail) throw new Error('AI 서버 오류');
@@ -75,6 +93,7 @@ class FakeQuizGenerator extends QuizGenerator {
               explanation: '검증에서 버려져야 함',
             },
           ],
+          shortAnswers: [],
         },
         {
           name: '흐름 제어',
@@ -99,6 +118,7 @@ class FakeQuizGenerator extends QuizGenerator {
               explanation: '검증에서 버려져야 함',
             },
           ],
+          shortAnswers: [],
         },
       ],
     };
@@ -394,6 +414,29 @@ describe('PDF 업로드 → 문제 풀기 → 오답 노트', () => {
       .expect(401);
   });
 
+  it('같은 닉네임으로 비밀번호를 5번 틀리면 맞는 비밀번호도 잠시 429', async () => {
+    await http
+      .post('/auth/signup')
+      .send({ nickname: '잠금테스트', password: 'password123' })
+      .expect(201);
+    for (let i = 0; i < 5; i++) {
+      await http
+        .post('/auth/login')
+        .send({ nickname: '잠금테스트', password: 'wrong-pass' })
+        .expect(401);
+    }
+    const locked = await http
+      .post('/auth/login')
+      .send({ nickname: '잠금테스트', password: 'password123' })
+      .expect(429);
+    expect(locked.body.retryAfterSeconds).toBeGreaterThan(0);
+    // 다른 계정은 영향을 받지 않는다
+    await http
+      .post('/auth/login')
+      .send({ nickname: '형범', password: 'password123' })
+      .expect(200);
+  });
+
   it('없는 자료는 404, 잘못된 id는 400', async () => {
     await api.get('/documents/999999').expect(404);
     await api.get('/documents/abc').expect(400);
@@ -445,5 +488,305 @@ describe('서버 재시작', () => {
       .where(eq(documents.id, stuck.id));
     expect(after.status).toBe('ready');
     await second.close();
+  });
+});
+
+/** 개념마다 객관식 1개 + 주관식 1개를 만드는 생성기. focus가 오면 그 개념 문제만 새로 만든다. */
+class ShortAnswerGenerator extends FakeQuizGenerator {
+  focusCalls: GenerateFocus[] = [];
+
+  async generate(
+    chunk: PageChunk,
+    focus?: GenerateFocus,
+  ): Promise<GeneratedQuiz> {
+    this.calls.push(chunk);
+    if (focus) {
+      this.focusCalls.push(focus);
+      return {
+        concepts: [
+          {
+            name: focus.name,
+            summary: focus.summary,
+            pageNumbers: chunk.pages.map((p) => p.pageNumber),
+            questions: [
+              {
+                prompt: '새로 만든 객관식',
+                solution: '',
+                choices: ['정답', '오답1', '오답2', '오답3'],
+                answerIndex: 0,
+                answerText: '정답',
+                explanation: '해설',
+              },
+              {
+                // 기존 문제와 같은 문제 → 저장하지 않아야 한다
+                prompt: focus.existingPrompts[0],
+                solution: '',
+                choices: ['정답', '오답1', '오답2', '오답3'],
+                answerIndex: 0,
+                answerText: '정답',
+                explanation: '해설',
+              },
+            ],
+            shortAnswers: [],
+          },
+        ],
+      };
+    }
+    return {
+      concepts: [
+        {
+          name: '포인터',
+          summary: '포인터는 변수의 주소를 저장하는 변수다.',
+          pageNumbers: [1],
+          questions: [
+            {
+              prompt: '포인터가 저장하는 것은?',
+              solution: '',
+              choices: ['주소', '값', '타입', '크기'],
+              answerIndex: 0,
+              answerText: '주소',
+              explanation: '포인터는 주소를 저장한다.',
+            },
+          ],
+          shortAnswers: [
+            {
+              prompt: 'int *p = &i; 에서 p와 *p의 의미를 설명하시오.',
+              modelAnswer:
+                'p는 i의 주소를 저장하고, *p는 그 주소에 있는 i의 값을 가리킨다.',
+              keyPoints: ['i의 주소', 'i의 값'],
+              explanation: '&는 주소, *는 간접 참조 연산자다.',
+            },
+          ],
+        },
+        {
+          name: '배열',
+          summary: '같은 타입의 값을 연속된 메모리에 저장한다.',
+          pageNumbers: [2],
+          questions: [
+            {
+              prompt: '크기가 n인 배열의 마지막 인덱스는?',
+              solution: '',
+              choices: ['n-1', 'n', '1', '0'],
+              answerIndex: 0,
+              answerText: 'n-1',
+              explanation: '인덱스는 0부터 시작한다.',
+            },
+          ],
+          shortAnswers: [],
+        },
+      ],
+    };
+  }
+}
+
+describe('주관식 AI 채점 · 취약 개념 복습', () => {
+  let app: INestApplication;
+  let generator: ShortAnswerGenerator;
+  let http: ReturnType<typeof request>;
+  let token: string;
+  const api = {
+    get: (url: string) => http.get(url).set('Authorization', `Bearer ${token}`),
+    post: (url: string) =>
+      http.post(url).set('Authorization', `Bearer ${token}`),
+  };
+  let documentId: number;
+  type Q = { id: number; type: string; conceptName: string; choices: string[] };
+  let list: Q[];
+  const find = (type: string, concept: string) =>
+    list.find((q) => q.type === type && q.conceptName === concept)!;
+
+  beforeAll(async () => {
+    generator = new ShortAnswerGenerator();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(QuizGenerator)
+      .useValue(generator)
+      .compile();
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    http = request(app.getHttpServer());
+
+    const res = await http
+      .post('/auth/signup')
+      .send({ nickname: '주관식', password: 'password123' })
+      .expect(201);
+    token = res.body.token;
+    const doc = await api
+      .post('/documents')
+      .attach('file', pdf, {
+        filename: 'c-pointer.pdf',
+        contentType: 'application/pdf',
+      })
+      .expect(202);
+    documentId = doc.body.id;
+    await app.get(DocumentsService).whenIdle();
+    list = (await api.get(`/documents/${documentId}/questions`).expect(200))
+      .body;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('주관식은 보기 없이 type만 다르게 나오고, 모범 답안·채점 기준은 숨긴다', () => {
+    expect(list).toHaveLength(3);
+    const sa = find('short_answer', '포인터');
+    expect(sa.choices).toEqual([]);
+    expect(sa).not.toHaveProperty('modelAnswer');
+    expect(sa).not.toHaveProperty('keyPoints');
+  });
+
+  it('객관식·주관식에 맞지 않는 형식으로 답하면 400', async () => {
+    await api
+      .post(`/questions/${find('short_answer', '포인터').id}/attempts`)
+      .send({ selectedIndex: 0 })
+      .expect(400);
+    await api
+      .post(`/questions/${find('multiple_choice', '포인터').id}/attempts`)
+      .send({ answerText: '주소' })
+      .expect(400);
+    await api
+      .post(`/questions/${find('short_answer', '포인터').id}/attempts`)
+      .send({ answerText: 'a'.repeat(1001) })
+      .expect(400);
+  });
+
+  it('기준을 모두 담으면 정답, 맞힌 기준과 모범 답안을 함께 받는다', async () => {
+    const res = await api
+      .post(`/questions/${find('short_answer', '포인터').id}/attempts`)
+      .send({ answerText: 'p에는 i의 주소가 들어 있고 *p는 i의 값이다.' })
+      .expect(201);
+    expect(res.body).toMatchObject({
+      type: 'short_answer',
+      isCorrect: true,
+      verdict: 'correct',
+      score: 100,
+      matchedKeyPoints: [0, 1],
+      keyPoints: ['i의 주소', 'i의 값'],
+      modelAnswer: expect.stringContaining('i의 주소'),
+      feedback: '채점 의견',
+      concept: { name: '포인터' },
+    });
+  });
+
+  it('일부만 담으면 부분 정답(오답 노트에 남음), 빈 답안은 AI를 부르지 않고 0점', async () => {
+    const id = find('short_answer', '포인터').id;
+    const partial = await api
+      .post(`/questions/${id}/attempts`)
+      .send({ answerText: 'p는 i의 주소다.' })
+      .expect(201);
+    expect(partial.body).toMatchObject({
+      isCorrect: false,
+      verdict: 'partial',
+      score: 50,
+      matchedKeyPoints: [0],
+    });
+
+    const before = generator.gradeCalls.length;
+    const empty = await api
+      .post(`/questions/${id}/attempts`)
+      .send({ answerText: '   ' })
+      .expect(201);
+    expect(empty.body).toMatchObject({ verdict: 'incorrect', score: 0 });
+    expect(generator.gradeCalls).toHaveLength(before);
+  });
+
+  it('AI 채점이 실패하면 503이고 풀이 기록은 남지 않는다', async () => {
+    generator.gradeFail = true;
+    await api
+      .post(`/questions/${find('short_answer', '포인터').id}/attempts`)
+      .send({ answerText: 'i의 주소, i의 값' })
+      .expect(503);
+    generator.gradeFail = false;
+
+    const notes = await api
+      .get(`/me/wrong-notes?documentId=${documentId}`)
+      .expect(200);
+    // 마지막으로 기록된 풀이는 빈 답안(0점)이다
+    expect(notes.body).toEqual([
+      expect.objectContaining({
+        type: 'short_answer',
+        lastAnswerText: '',
+        lastScore: 0,
+        modelAnswer: expect.any(String),
+        keyPoints: ['i의 주소', 'i의 값'],
+      }),
+    ]);
+  });
+
+  it('취약 개념 복습은 틀린 문제를 먼저, 그다음 안 푼 문제를 주고 맞힌 문제는 뺀다', async () => {
+    // 포인터 객관식은 맞히고, 배열 객관식은 틀린다
+    await api
+      .post(`/questions/${find('multiple_choice', '포인터').id}/attempts`)
+      .send({ selectedIndex: 0 })
+      .expect(201);
+    await api
+      .post(`/questions/${find('multiple_choice', '배열').id}/attempts`)
+      .send({ selectedIndex: 1 })
+      .expect(201);
+
+    const res = await api
+      .get(`/me/review-quiz?documentId=${documentId}`)
+      .expect(200);
+    // 배열(틀린 비율 1.0)의 틀린 문제 → 포인터 주관식(최근 0점)
+    expect(
+      res.body.map((q: Q & { reason: string }) => [
+        q.conceptName,
+        q.type,
+        q.reason,
+      ]),
+    ).toEqual([
+      ['배열', 'multiple_choice', 'wrong'],
+      ['포인터', 'short_answer', 'wrong'],
+    ]);
+    for (const q of res.body) expect(q).not.toHaveProperty('answerIndex');
+  });
+
+  it('취약 개념으로 새 문제를 만들면 기존 문제와 겹치지 않는 문제만 추가된다', async () => {
+    const concepts = (
+      await api.get(`/documents/${documentId}/concepts`).expect(200)
+    ).body;
+    const array = concepts.find((c: { name: string }) => c.name === '배열');
+
+    const res = await api
+      .post(`/concepts/${array.id}/more-questions`)
+      .expect(201);
+    expect(res.body).toEqual({ added: 1, dropped: 0 });
+    expect(generator.focusCalls.at(-1)).toMatchObject({
+      name: '배열',
+      existingPrompts: ['크기가 n인 배열의 마지막 인덱스는?'],
+    });
+    // 그 개념의 원본 페이지만 보낸다
+    expect(generator.calls.at(-1)!.pages.map((p) => p.pageNumber)).toEqual([2]);
+
+    const after = (
+      await api.get(`/documents/${documentId}/questions`).expect(200)
+    ).body;
+    expect(after).toHaveLength(4);
+    // 새 문제는 안 푼 문제로 복습 목록에 들어간다
+    const review = (
+      await api.get(`/me/review-quiz?documentId=${documentId}`).expect(200)
+    ).body;
+    expect(review.map((q: Q & { reason: string }) => q.reason)).toContain(
+      'unsolved',
+    );
+  });
+
+  it('다른 사람의 개념으로는 문제를 만들 수 없다', async () => {
+    const other = await http
+      .post('/auth/signup')
+      .send({ nickname: '다른사람2', password: 'password123' })
+      .expect(201);
+    const concepts = (
+      await api.get(`/documents/${documentId}/concepts`).expect(200)
+    ).body;
+    await http
+      .post(`/concepts/${concepts[0].id}/more-questions`)
+      .set('Authorization', `Bearer ${other.body.token}`)
+      .expect(404);
+    await http
+      .get(`/me/review-quiz?documentId=${documentId}`)
+      .set('Authorization', `Bearer ${other.body.token}`)
+      .expect(404);
   });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Grade } from './answer-grading.js';
 import type { ValidConcept } from './generated-quiz.js';
 
 /**
@@ -62,6 +63,28 @@ export function keepAgreedQuestions(
       const agreed = solvedByNumber.get(++n) === q.answerIndex;
       if (!agreed) disagreed += 1;
       return agreed;
+    }),
+  }));
+  return { concepts: kept, disagreed };
+}
+
+/**
+ * 주관식 검증: 모범 답안을 학생 답안처럼 채점해서, 모범 답안조차 모든 채점 기준을 담지 못하면 버린다.
+ * 문제에서 묻지 않은 내용이 채점 기준에 섞였거나, 모범 답안이 자료와 어긋난 문제를 걸러낸다.
+ * (그런 문제가 남으면 맞게 쓴 학생도 부분 정답을 받는다)
+ */
+export function keepGradableShortAnswers(
+  concepts: ValidConcept[],
+  modelAnswerGrades: Grade[][],
+): AnswerCheckResult {
+  let disagreed = 0;
+  const kept = concepts.map((c, ci) => ({
+    ...c,
+    shortAnswers: c.shortAnswers.filter((_, qi) => {
+      const grade = modelAnswerGrades[ci]?.[qi];
+      const ok = grade?.verdict === 'correct' && grade.score === 100;
+      if (!ok) disagreed += 1;
+      return ok;
     }),
   }));
   return { concepts: kept, disagreed };

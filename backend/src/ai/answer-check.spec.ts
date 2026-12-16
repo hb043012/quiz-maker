@@ -1,4 +1,8 @@
-import { keepAgreedQuestions, toQuestionsToSolve } from './answer-check.js';
+import {
+  keepGradableShortAnswers,
+  keepAgreedQuestions,
+  toQuestionsToSolve,
+} from './answer-check.js';
 import type { ValidConcept } from './generated-quiz.js';
 
 const q = (prompt: string, answerIndex: number) => ({
@@ -14,12 +18,14 @@ const concepts: ValidConcept[] = [
     summary: '요약',
     pageNumbers: [1],
     questions: [q('A1', 0), q('A2', 1)],
+    shortAnswers: [],
   },
   {
     name: '개념 B',
     summary: '요약',
     pageNumbers: [2],
     questions: [q('B1', 2)],
+    shortAnswers: [],
   },
 ];
 
@@ -55,5 +61,38 @@ describe('keepAgreedQuestions', () => {
       answers: [{ questionNumber: 1, solution: '', answerIndex: 0 }],
     });
     expect(result.disagreed).toBe(2);
+  });
+});
+
+describe('keepGradableShortAnswers', () => {
+  const sa = (prompt: string) => ({
+    prompt,
+    modelAnswer: '모범',
+    keyPoints: ['k1', 'k2'],
+    explanation: '해설',
+  });
+  const grade = (verdict: 'correct' | 'partial', score: number) => ({
+    verdict,
+    score,
+    matchedKeyPoints: [],
+    feedback: '',
+  });
+
+  it('모범 답안이 만점을 받은 주관식만 남긴다', () => {
+    const input: ValidConcept[] = [
+      { ...concepts[0], shortAnswers: [sa('S1'), sa('S2')] },
+      { ...concepts[1], shortAnswers: [sa('S3')] },
+    ];
+    const r = keepGradableShortAnswers(input, [
+      [grade('correct', 100), grade('partial', 67)],
+      [grade('correct', 100)],
+    ]);
+    expect(r.concepts.map((c) => c.shortAnswers.map((q) => q.prompt))).toEqual([
+      ['S1'],
+      ['S3'],
+    ]);
+    expect(r.disagreed).toBe(1);
+    // 객관식은 그대로
+    expect(r.concepts[0].questions).toHaveLength(2);
   });
 });

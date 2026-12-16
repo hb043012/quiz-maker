@@ -61,10 +61,13 @@ export function createHttpApi(baseUrl: string): Api {
     },
     listConcepts: (id) => request(`/documents/${id}/concepts`),
     listQuestions: (id) => request(`/documents/${id}/questions`),
-    submitAttempt: (questionId, selectedIndex) =>
-      request(`/questions/${questionId}/attempts`, json({ selectedIndex })),
+    submitAttempt: (questionId, input) =>
+      request(`/questions/${questionId}/attempts`, json(input)),
     wrongNotes: (documentId) => request(`/me/wrong-notes${query(documentId)}`),
     weakConcepts: (documentId) =>
       request(`/me/weak-concepts${query(documentId)}`),
+    reviewQuiz: (documentId) => request(`/me/review-quiz${query(documentId)}`),
+    moreQuestions: (conceptId) =>
+      request(`/concepts/${conceptId}/more-questions`, { method: 'POST' }),
   };
 }

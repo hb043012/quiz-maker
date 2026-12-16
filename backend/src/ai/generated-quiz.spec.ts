@@ -29,7 +29,11 @@ const validOf = (q: GenQuestion) => ({
   explanation: q.explanation,
 });
 
-function quiz(questions: GenQuestion[], pageNumbers = [1]): GeneratedQuiz {
+function quiz(
+  questions: GenQuestion[],
+  pageNumbers = [1],
+  shortAnswers: GeneratedQuiz['concepts'][number]['shortAnswers'] = [],
+): GeneratedQuiz {
   return {
     concepts: [
       {
@@ -37,6 +41,7 @@ function quiz(questions: GenQuestion[], pageNumbers = [1]): GeneratedQuiz {
         summary: '연결 수립 절차',
         pageNumbers,
         questions,
+        shortAnswers,
       },
     ],
   };
@@ -137,13 +142,22 @@ describe('mergeConcepts', () => {
   it('이름이 같은 개념(대소문자·공백 무시)은 페이지와 문제를 합친다', () => {
     const q = validOf(goodQuestion);
     const merged = mergeConcepts([
-      [{ name: 'Slow Start', summary: 'A', pageNumbers: [3], questions: [q] }],
+      [
+        {
+          name: 'Slow Start',
+          summary: 'A',
+          pageNumbers: [3],
+          questions: [q],
+          shortAnswers: [],
+        },
+      ],
       [
         {
           name: 'slow start',
           summary: 'B',
           pageNumbers: [1, 3],
           questions: [q],
+          shortAnswers: [sa],
         },
       ],
     ]);
@@ -151,5 +165,76 @@ describe('mergeConcepts', () => {
     expect(merged[0].pageNumbers).toEqual([1, 3]);
     expect(merged[0].questions).toHaveLength(2);
     expect(merged[0].summary).toBe('A');
+    expect(merged[0].shortAnswers).toEqual([sa]);
+  });
+});
+
+const sa = {
+  prompt: 'slow start에서 혼잡 윈도우가 늘어나는 방식을 설명하시오.',
+  modelAnswer: 'ACK를 받을 때마다 cwnd를 1 MSS씩 늘려 RTT마다 두 배가 된다.',
+  keyPoints: ['ACK마다 1 MSS 증가', 'RTT마다 두 배(지수 증가)'],
+  explanation: '임계값(ssthresh)에 닿으면 혼잡 회피로 바뀐다.',
+};
+
+describe('주관식 검증', () => {
+  it('올바른 주관식은 앞뒤 공백을 정리해 남긴다', () => {
+    const r = validateGeneratedQuiz(
+      quiz(
+        [],
+        [1],
+        [
+          {
+            ...sa,
+            keyPoints: [' ACK마다 1 MSS 증가 ', 'RTT마다 두 배(지수 증가)'],
+          },
+        ],
+      ),
+      new Set([1]),
+    );
+    expect(r.concepts[0].shortAnswers).toEqual([sa]);
+    expect(r.droppedQuestions).toBe(0);
+  });
+
+  it('채점 기준이 없거나 5개를 넘거나, 모범 답안이 비면 버린다', () => {
+    const r = validateGeneratedQuiz(
+      quiz(
+        [],
+        [1],
+        [
+          { ...sa, keyPoints: [] },
+          { ...sa, keyPoints: ['1', '2', '3', '4', '5', '6'] },
+          { ...sa, modelAnswer: '  ' },
+          { ...sa, keyPoints: ['  ', ''] },
+        ],
+      ),
+      new Set([1]),
+    );
+    expect(r.concepts[0].shortAnswers).toHaveLength(0);
+    expect(r.droppedQuestions).toBe(4);
+  });
+
+  it('중복된 채점 기준은 하나로 합친다', () => {
+    const r = validateGeneratedQuiz(
+      quiz([], [1], [{ ...sa, keyPoints: ['A', 'A', 'B'] }]),
+      new Set([1]),
+    );
+    expect(r.concepts[0].shortAnswers[0].keyPoints).toEqual(['A', 'B']);
+  });
+
+  it('모범 답안이 문제를 그대로 되풀이하면 버린다', () => {
+    const r = validateGeneratedQuiz(
+      quiz([], [1], [{ ...sa, modelAnswer: sa.prompt }]),
+      new Set([1]),
+    );
+    expect(r.concepts[0].shortAnswers).toHaveLength(0);
+  });
+
+  it('개념이 버려지면 주관식도 제외 수에 센다', () => {
+    const r = validateGeneratedQuiz(
+      quiz([goodQuestion], [99], [sa]),
+      new Set([1]),
+    );
+    expect(r.concepts).toHaveLength(0);
+    expect(r.droppedQuestions).toBe(2);
   });
 });
