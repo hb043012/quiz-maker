@@ -159,6 +159,16 @@ CORS 설정이 필요 없고, 서버가 켜질 때 DB 마이그레이션을 자�
 
 앱과 PostgreSQL을 함께 띄웁니다. 서버 재시작 시 자동으로 다시 켜지고, DB는 볼륨에 남습니다.
 
+Ubuntu 서버(예: AWS EC2)라면 한 줄로 끝납니다. Docker 설치, 메모리 1GB 서버용 스왑 추가, `.env` 생성
+(DB 비밀번호는 무작위, Claude API 키는 화면에 안 보이게 입력), 빌드·실행, `/health` 확인까지 합니다.
+다시 실행하면 최신 코드로 갱신합니다 (DB와 `.env`는 유지).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hb043012/quiz-maker/main/deploy/setup.sh | bash
+```
+
+직접 하려면:
+
 ```bash
 git clone https://github.com/hb043012/quiz-maker.git && cd quiz-maker
 cp .env.example .env   # POSTGRES_PASSWORD, ANTHROPIC_API_KEY 입력
