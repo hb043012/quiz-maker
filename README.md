@@ -14,7 +14,7 @@
 | 백엔드·프론트엔드 기능 | 완료: 로그인(시도 횟수 제한), PDF 업로드, 개념 카드, 객관식·주관식 풀기, AI 채점, 오답 노트, 취약 개념 복습·추가 문제 |
 | 테스트 | 단위 48개, e2e 27개, GitHub Actions에서 push마다 실행 |
 | 실제 Claude API 확인 | C언어 포인터·배열 강의 PDF(36쪽)로 확인: 9개 개념, 25문제(주관식 8) 생성, 96초, 약 $0.017 (`claude-haiku-5-5`) |
-| 배포 | Dockerfile·docker-compose.yml(앱 + PostgreSQL)·render.yaml 준비 |
+| 배포 | 완료: Ubuntu 서버에 Docker Compose(앱 + PostgreSQL)로 배포 |
 
 ## 주요 기능
 
